@@ -5,7 +5,7 @@ import {
   parseSchoolRegistration,
   schoolApprovalInviteExpiry
 } from "./school-registration.ts";
-import { schoolRegistrationHandler } from "../api/school-registration.ts";
+import { schoolRegistrationHandler } from "./school-registration-handler.ts";
 
 const validApplication = {
   schoolName: "  桜高校  ",

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+api/school-registration.js
 .env
 .env.*
 !.env.example

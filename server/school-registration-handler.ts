@@ -1,4 +1,4 @@
-import { persistSchoolRegistration } from "../server/supabase.ts";
+import { persistSchoolRegistration } from "./supabase.ts";
 
 export interface SchoolRegistration {
   schoolName: string;

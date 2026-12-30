@@ -5,5 +5,5 @@ export {
   SCHOOL_APPROVAL_INVITE_MAX_USES,
   SCHOOL_APPROVAL_INVITE_TTL_MS,
   schoolApprovalInviteExpiry
-} from "../api/school-registration.ts";
-export type { SchoolRegistration } from "../api/school-registration.ts";
+} from "./school-registration-handler.ts";
+export type { SchoolRegistration } from "./school-registration-handler.ts";
