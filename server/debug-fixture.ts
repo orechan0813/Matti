@@ -1,6 +1,6 @@
 export const debugFixture = {
-  inviteCode: "DEBUG-MATTI-01",
-  passphrase: "matti-debug-2026",
+  inviteCode: "MATTI-DEBUG-ORECHAN-2026",
+  passphrase: "matti-debug-pass-2026",
   nickname: "おれちゃん",
   part: "Dr",
   bandName: "人間レコード",

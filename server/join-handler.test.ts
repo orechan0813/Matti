@@ -141,24 +141,26 @@ test("join handler verifies the school passphrase before creating a session", as
   assert.equal(joinedCount, 1);
 });
 
-test("the short debug invite is accepted only outside production", async () => {
+test("the debug fixture uses standard invite validation in development and production", async () => {
   const originalNodeEnv = process.env.NODE_ENV;
-  const debugResponse = new MockResponse();
   try {
-    process.env.NODE_ENV = "development";
-    await joinHandler({
-      method: "POST",
-      body: { ...validBody, inviteCode: debugFixture.inviteCode }
-    }, debugResponse, dependencies());
-    assert.equal(debugResponse.statusCode, 200);
+    for (const environment of ["development", "production"]) {
+      process.env.NODE_ENV = environment;
+      const response = new MockResponse();
+      await joinHandler({
+        method: "POST",
+        body: { ...validBody, inviteCode: debugFixture.inviteCode }
+      }, response, dependencies());
+      assert.equal(response.statusCode, 200);
+    }
 
-    process.env.NODE_ENV = "production";
-    const productionResponse = new MockResponse();
+    process.env.NODE_ENV = "development";
+    const shortCodeResponse = new MockResponse();
     await joinHandler({
       method: "POST",
-      body: { ...validBody, inviteCode: debugFixture.inviteCode }
-    }, productionResponse, dependencies());
-    assert.equal(productionResponse.statusCode, 400);
+      body: { ...validBody, inviteCode: "DEBUG-MATTI-01" }
+    }, shortCodeResponse, dependencies());
+    assert.equal(shortCodeResponse.statusCode, 400);
   } finally {
     if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = originalNodeEnv;

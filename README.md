@@ -74,14 +74,14 @@ curl -X POST "$APP_URL/api/admin-room-override" \
 
 ## 4. 開発用固定データ
 
-`.env`に開発用Supabaseの`SUPABASE_URL`と`SUPABASE_SERVICE_ROLE_KEY`を設定し、`npm run seed:debug-invite`を明示実行すると固定招待を登録できます。このコマンドは`NODE_ENV=production`では実行を拒否し、招待コードはSHA-256、合言葉は既存形式のscryptで保存します。招待は30日有効で、再実行すると期限を更新して利用回数を0に戻します。固定招待コードは本番環境の入室処理でも拒否されます。
+`.env`にテスト用Supabaseの`SUPABASE_URL`と`SUPABASE_SERVICE_ROLE_KEY`を設定し、`npm run seed:debug-invite`を明示実行すると固定招待を登録できます。このコマンドは`NODE_ENV=production`では実行を拒否し、招待コードはSHA-256、合言葉は既存形式のscryptで保存します。招待は30日有効で、再実行すると期限を更新して利用回数を0に戻します。Vercelで確認する場合も同じ通常の20文字以上の入力検証が適用されます。テスト用のDBにのみ登録してください。
 
 入室画面で使う値:
 
 | 項目 | 値 |
 |---|---|
-| 招待コード | `DEBUG-MATTI-01` |
-| 合言葉 | `matti-debug-2026` |
+| 招待コード | `MATTI-DEBUG-ORECHAN-2026` |
+| 合言葉 | `matti-debug-pass-2026` |
 | ニックネーム | `おれちゃん` |
 | 担当パート | `Dr` |
 | バンド名 | `人間レコード` |

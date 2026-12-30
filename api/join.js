@@ -1,18 +1,6 @@
 // server/join-handler.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
 
-// server/debug-fixture.ts
-var debugFixture = {
-  inviteCode: "DEBUG-MATTI-01",
-  passphrase: "matti-debug-2026",
-  nickname: "\u304A\u308C\u3061\u3083\u3093",
-  part: "Dr",
-  bandName: "\u4EBA\u9593\u30EC\u30B3\u30FC\u30C9",
-  tagline: "sus4\u306E\u30B9\u30C8\u30E9\u30C8\u30AD\u30E3\u30B9\u30BF\u30FC\u30B7\u30FC\u30B5\u30A4\u30C9\u304C\u597D\u304D",
-  avatarColor: "#83b8e3",
-  schoolName: "\u30C6\u30B9\u30C8\u5B66\u6821"
-};
-
 // server/ai.ts
 var apiKey = process.env.OPENAI_API_KEY;
 var baseUrl = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
@@ -326,8 +314,7 @@ async function joinHandler(req, res, overrides = {}) {
   const cleanBandName = typeof bandName === "string" ? bandName.trim() : "";
   const cleanTagline = typeof tagline === "string" ? tagline.trim() : "";
   const cleanInviteCode = inviteCode.trim();
-  const isAllowedInviteLength = cleanInviteCode.length >= 20 || cleanInviteCode === debugFixture.inviteCode && process.env.NODE_ENV !== "production";
-  if (!isAllowedInviteLength || cleanInviteCode.length > 128 || passphrase.length < 16 || passphrase.length > 256) {
+  if (cleanInviteCode.length < 20 || cleanInviteCode.length > 128 || passphrase.length < 16 || passphrase.length > 256) {
     res.status(400).json({ error: "\u62DB\u5F85\u30B3\u30FC\u30C9\u307E\u305F\u306F\u5408\u8A00\u8449\u306E\u5F62\u5F0F\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
     return;
   }

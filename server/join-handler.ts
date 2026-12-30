@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { debugFixture } from "./debug-fixture.ts";
 import { isMessageSafe, redactSafetyExcerpt } from "./safety.ts";
 import { hash } from "./store.ts";
 import {
@@ -115,9 +114,7 @@ export async function joinHandler(
   const cleanBandName = typeof bandName === "string" ? bandName.trim() : "";
   const cleanTagline = typeof tagline === "string" ? tagline.trim() : "";
   const cleanInviteCode = inviteCode.trim();
-  const isAllowedInviteLength = cleanInviteCode.length >= 20
-    || (cleanInviteCode === debugFixture.inviteCode && process.env.NODE_ENV !== "production");
-  if (!isAllowedInviteLength || cleanInviteCode.length > 128
+  if (cleanInviteCode.length < 20 || cleanInviteCode.length > 128
     || passphrase.length < 16 || passphrase.length > 256) {
     res.status(400).json({ error: "招待コードまたは合言葉の形式を確認してください。" });
     return;
