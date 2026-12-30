@@ -1,4 +1,4 @@
-import { createHash, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Report, Role, User } from "../src/types.ts";
 
@@ -20,6 +20,7 @@ interface ProfileRow {
 export interface InvitationRow {
   id: string;
   code: string;
+  label: string;
   passphrase_hash: string;
   school_name: string;
   role: "member" | "sub_mod" | "admin";
@@ -27,7 +28,30 @@ export interface InvitationRow {
   used_count: number;
   expires_at: string;
   is_active: boolean;
+  created_at: string;
 }
+
+export interface AdvisorInviteRow {
+  id: string;
+  label: string;
+  school_name: string;
+  role: "member" | "sub_mod" | "admin";
+  max_uses: number;
+  used_count: number;
+  expires_at: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface SafetyEventRow {
+  id: string;
+  event_type: "filter_block" | "ai_warning";
+  table_id: string;
+  excerpt: string;
+  created_at: string;
+}
+
+const inviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
 
 let adminClient: SupabaseClient | undefined;
 
@@ -46,6 +70,13 @@ export function getSupabaseAdmin(): SupabaseClient {
 
 export function hashInviteCode(code: string): string {
   return createHash("sha256").update(code).digest("hex");
+}
+
+export function generateInviteCode(length = 24): string {
+  if (!Number.isInteger(length) || length < 20 || length > 64) {
+    throw new Error("Invite code length must be an integer between 20 and 64.");
+  }
+  return Array.from({ length }, () => inviteAlphabet[randomInt(inviteAlphabet.length)]).join("");
 }
 
 export function createPassphraseHash(passphrase: string): string {
@@ -91,7 +122,7 @@ function throwIfError(error: { message: string } | null, operation: string): voi
 export async function findInvitation(code: string): Promise<InvitationRow | null> {
   const { data, error } = await getSupabaseAdmin()
     .from("matti_invite_codes")
-    .select("id,code,passphrase_hash,school_name,role,max_uses,used_count,expires_at,is_active")
+    .select("id,code,label,passphrase_hash,school_name,role,max_uses,used_count,expires_at,is_active,created_at")
     .eq("code", hashInviteCode(code))
     .maybeSingle();
   throwIfError(error, "invitation lookup");
@@ -219,6 +250,46 @@ export async function getSupabaseReports(): Promise<Report[]> {
   }));
 }
 
+export async function getSupabaseInvitations(): Promise<AdvisorInviteRow[]> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("matti_invite_codes")
+    .select("id,label,school_name,role,max_uses,used_count,expires_at,is_active,created_at")
+    .order("created_at", { ascending: false });
+  throwIfError(error, "invitation list");
+  return (data || []) as AdvisorInviteRow[];
+}
+
+export async function deactivateSupabaseInvitation(id: string): Promise<boolean> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("matti_invite_codes")
+    .update({ is_active: false })
+    .eq("id", id)
+    .eq("is_active", true)
+    .select("id")
+    .maybeSingle();
+  throwIfError(error, "invitation deactivation");
+  return Boolean(data);
+}
+
+export async function getSupabaseSafetyEvents(): Promise<SafetyEventRow[]> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("matti_safety_events")
+    .select("id,event_type,table_id,excerpt,created_at")
+    .order("created_at", { ascending: false })
+    .limit(100);
+  throwIfError(error, "safety event list");
+  return (data || []) as SafetyEventRow[];
+}
+
+export async function recordSupabaseSafetyEvent(event: Omit<SafetyEventRow, "id" | "created_at">): Promise<void> {
+  const { error } = await getSupabaseAdmin().from("matti_safety_events").insert({
+    event_type: event.event_type,
+    table_id: event.table_id,
+    excerpt: event.excerpt.slice(0, 120)
+  });
+  throwIfError(error, "safety event insert");
+}
+
 export async function getSupabaseTopics(): Promise<Array<{
   id: string;
   current_topic: string | null;
@@ -290,21 +361,28 @@ export async function persistReport(report: Omit<Report, "id" | "createdAt"> & {
 
 export async function insertInvitation(input: {
   code: string;
+  label?: string;
   passphraseHash: string;
   schoolName: string;
   role: "member" | "sub_mod" | "admin";
   maxUses: number;
   expiresAt: string;
-}): Promise<void> {
-  const { error } = await getSupabaseAdmin().from("matti_invite_codes").insert({
-    code: hashInviteCode(input.code),
-    passphrase_hash: input.passphraseHash,
-    school_name: input.schoolName,
-    role: input.role,
-    max_uses: input.maxUses,
-    expires_at: input.expiresAt,
-    is_active: true
-  });
+}): Promise<string> {
+  const { data, error } = await getSupabaseAdmin().from("matti_invite_codes")
+    .insert({
+      code: hashInviteCode(input.code),
+      label: input.label || "CLI発行",
+      passphrase_hash: input.passphraseHash,
+      school_name: input.schoolName,
+      role: input.role,
+      max_uses: input.maxUses,
+      expires_at: input.expiresAt,
+      is_active: true
+    })
+    .select("id")
+    .single();
   throwIfError(error, "invitation creation");
+  if (!data) throw new Error("Supabase invitation creation failed: no invitation ID was returned.");
+  return data.id;
 }
 

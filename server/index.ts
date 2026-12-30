@@ -22,19 +22,27 @@ import {
   users
 } from "./store.ts";
 import { isMessageSafe, redactSafetyExcerpt, safetySummaryPrompt } from "./safety.ts";
+import { createSchoolRegistrationWebhookBody, parseSchoolRegistration } from "./school-registration.ts";
 import { canMuteTarget, isNearPoint, roomActionDenial } from "./policy.ts";
 import {
   findInvitation,
   clearSupabaseDailyChatState,
+  createPassphraseHash,
+  deactivateSupabaseInvitation,
+  generateInviteCode,
+  getSupabaseInvitations,
   getMutedUntil,
   getSupabaseProfile,
   getSupabaseMutedProfiles,
   getSupabaseProfiles,
   getSupabaseReports,
+  getSupabaseSafetyEvents,
   getSupabaseTopics,
   hashInviteCode,
+  insertInvitation,
   joinWithInvitation,
   persistReport,
+  recordSupabaseSafetyEvent,
   revokeSupabaseSession,
   updateSupabaseMute,
   updateSupabaseTopic,
@@ -215,7 +223,7 @@ async function sendWebhook(text: string): Promise<boolean> {
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: text }),
+      body: JSON.stringify({ content: text, allowed_mentions: { parse: [] } }),
       signal: AbortSignal.timeout(10_000)
     });
     if (!response.ok) {
@@ -225,6 +233,36 @@ async function sendWebhook(text: string): Promise<boolean> {
     return true;
   } catch (error) {
     console.error("Operations webhook request failed", error);
+    return false;
+  }
+}
+
+async function recordFilterDetection(source: string, message: string): Promise<void> {
+  const excerpt = redactSafetyExcerpt(message);
+  try {
+    await recordSupabaseSafetyEvent({ event_type: "filter_block", table_id: source, excerpt });
+  } catch (error) {
+    console.error("Safety filter event could not be persisted", error);
+  }
+  if (!await sendWebhook(`Matti 安全フィルター: ${source} の投稿を遮断しました。\n抜粋: ${excerpt}`)) {
+    console.warn("Operations webhook is not configured; a filtered message excerpt was not notified.");
+  }
+}
+
+async function sendSchoolRegistrationWebhook(application: ReturnType<typeof parseSchoolRegistration>): Promise<boolean> {
+  const url = process.env.DISCORD_WEBHOOK_URL;
+  if (!url || !application) return false;
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(createSchoolRegistrationWebhookBody(application)),
+      signal: AbortSignal.timeout(10_000)
+    });
+    if (!response.ok) console.error(`School registration Discord webhook failed (${response.status}).`);
+    return response.ok;
+  } catch {
+    console.error("School registration Discord webhook request failed.");
     return false;
   }
 }
@@ -352,6 +390,7 @@ app.post("/api/join", async (req, res) => {
     return;
   }
   if (!profileSafe) {
+    await recordFilterDetection("入室プロフィール", `${cleanNickname} ${cleanBandName} ${cleanTagline}`);
     res.status(400).json({ error: "プロフィールに個人情報や使用できない表現は入力できません。" });
     return;
   }
@@ -432,6 +471,111 @@ app.get("/api/state", requireUser, async (req: AuthenticatedRequest, res) => {
   }
 });
 
+app.get("/api/advisor/invites", requireUser, async (req: AuthenticatedRequest, res) => {
+  if (!hasRole(req.user!, ["admin"])) {
+    res.status(403).json({ error: "顧問権限が必要です。" });
+    return;
+  }
+  try {
+    res.json({ invites: await getSupabaseInvitations() });
+  } catch (error) {
+    console.error("Advisor invitation list failed", error);
+    res.status(503).json({ error: "招待コード一覧を取得できません。" });
+  }
+});
+
+app.post("/api/advisor/invites", requireUser, async (req: AuthenticatedRequest, res) => {
+  if (!hasRole(req.user!, ["admin"])) {
+    res.status(403).json({ error: "顧問権限が必要です。" });
+    return;
+  }
+  const label = typeof req.body?.label === "string" ? req.body.label.trim() : "";
+  const schoolName = typeof req.body?.schoolName === "string" ? req.body.schoolName.trim() : "";
+  const passphrase = typeof req.body?.passphrase === "string" ? req.body.passphrase : "";
+  const role = req.body?.role === "sub_mod" ? "sub_mod" : req.body?.role === "member" ? "member" : null;
+  const maxUses = req.body?.maxUses;
+  const expiresAt = req.body?.expiresAt;
+  const expiresAtMs = typeof expiresAt === "string" ? Date.parse(expiresAt) : Number.NaN;
+  if (!label || label.length > 80 || /[\u0000-\u001f\u007f]/u.test(label)
+    || !schoolName || schoolName.length > 100 || /[\u0000-\u001f\u007f]/u.test(schoolName)
+    || passphrase.trim().length < 16 || passphrase.length > 256 || /[\u0000-\u001f\u007f]/u.test(passphrase)
+    || !role || typeof maxUses !== "number" || !Number.isInteger(maxUses) || maxUses < 1 || maxUses > 10_000
+    || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+    res.status(400).json({ error: "ラベル・学校名・合言葉・期限・利用回数を確認してください。" });
+    return;
+  }
+  const code = generateInviteCode();
+  const normalizedExpiry = new Date(expiresAtMs).toISOString();
+  try {
+    const id = await insertInvitation({
+      code,
+      label,
+      passphraseHash: createPassphraseHash(passphrase),
+      schoolName,
+      role,
+      maxUses,
+      expiresAt: normalizedExpiry
+    });
+    res.status(201).json({
+      code,
+      invite: {
+        id,
+        label,
+        school_name: schoolName,
+        role,
+        max_uses: maxUses,
+        used_count: 0,
+        expires_at: normalizedExpiry,
+        is_active: true,
+        created_at: new Date().toISOString()
+      }
+    });
+  } catch (error) {
+    console.error("Advisor invitation creation failed", error);
+    res.status(503).json({ error: "招待コードを発行できませんでした。" });
+  }
+});
+
+app.post("/api/advisor/invites/:inviteId/deactivate", requireUser, async (req: AuthenticatedRequest, res) => {
+  if (!hasRole(req.user!, ["admin"])) {
+    res.status(403).json({ error: "顧問権限が必要です。" });
+    return;
+  }
+  const inviteId = req.params.inviteId;
+  if (typeof inviteId !== "string"
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(inviteId)) {
+    res.status(400).json({ error: "招待コードを確認してください。" });
+    return;
+  }
+  try {
+    if (!await deactivateSupabaseInvitation(inviteId)) {
+      res.status(409).json({ error: "招待コードはすでに停止済みか、見つかりません。" });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Advisor invitation deactivation failed", error);
+    res.status(503).json({ error: "招待コードを停止できませんでした。" });
+  }
+});
+
+app.get("/api/advisor/activity", requireUser, async (req: AuthenticatedRequest, res) => {
+  if (!hasRole(req.user!, ["admin"])) {
+    res.status(403).json({ error: "顧問権限が必要です。" });
+    return;
+  }
+  try {
+    const [activeReports, safetyEvents] = await Promise.all([
+      getSupabaseReports(),
+      getSupabaseSafetyEvents()
+    ]);
+    res.json({ reports: activeReports, safetyEvents });
+  } catch (error) {
+    console.error("Advisor activity list failed", error);
+    res.status(503).json({ error: "通報・安全ログを取得できません。" });
+  }
+});
+
 app.post("/api/tables/:tableId/vote", requireUser, async (req: AuthenticatedRequest, res) => {
   const table = tables.find((candidate) => candidate.id === req.params.tableId);
   const choice = Number(req.body?.choice);
@@ -463,6 +607,7 @@ app.post("/api/boards", requireUser, async (req: AuthenticatedRequest, res) => {
     return;
   }
   if (!postSafe) {
+    await recordFilterDetection("黒板", `${bandName} ${body}`);
     res.status(400).json({ error: "安全フィルターにより投稿できませんでした。" });
     return;
   }
@@ -602,6 +747,23 @@ app.post("/api/admin/unmute", requireUser, async (req: AuthenticatedRequest, res
   io.to(`user:${targetId}`).emit("moderation:unmuted");
   broadcastState();
   res.json({ ok: true });
+});
+
+app.post("/api/school-registration", async (req, res) => {
+  const application = parseSchoolRegistration(req.body);
+  if (!application) {
+    res.status(400).json({ error: "入力内容を確認してください。必須項目・文字数・メールアドレスをご確認ください。" });
+    return;
+  }
+  if (!process.env.DISCORD_WEBHOOK_URL) {
+    res.status(503).json({ error: "申請窓口は現在準備中です。顧問の先生を通じて運営へご相談ください。" });
+    return;
+  }
+  if (!await sendSchoolRegistrationWebhook(application)) {
+    res.status(503).json({ error: "申請を運営へ届けられませんでした。時間をおいて再度お試しください。" });
+    return;
+  }
+  res.status(201).json({ ok: true });
 });
 
 app.post("/api/admin/shutdown", requireUser, (req: AuthenticatedRequest, res) => {
@@ -824,9 +986,7 @@ io.on("connection", (socket) => {
     }
     if (!messageSafe) {
       socket.emit("chat:error", { message: "安全フィルターにより送信できませんでした。" });
-      if (!await sendWebhook(`Matti 安全フィルター: テーブル ${table.name} の投稿を遮断しました。\n抜粋: ${redactSafetyExcerpt(body)}`)) {
-        console.warn("Operations webhook is not configured; a filtered message excerpt was not retained.");
-      }
+      await recordFilterDetection(table.name, body);
       return;
     }
     if (!await isSocketAuthorized()) return;
@@ -897,9 +1057,20 @@ async function runPatrol(): Promise<void> {
     const summary = await makePatrolSummary(safetySummaryPrompt(recent));
     const warning = /\b(?:WARN|ALERT)\b/iu.test(summary);
     if (currentEpoch !== chatEpoch && !warning) return;
-    const excerpts = warning
-      ? `\n関連ログ抜粋:\n${recent.split("\n").slice(-3).map((line) => redactSafetyExcerpt(line)).join("\n")}`
-      : "";
+    let excerpts = "";
+    if (warning) {
+      const safeExcerpt = recent.split("\n").slice(-3).map((line) => redactSafetyExcerpt(line)).join("\n").slice(0, 120);
+      excerpts = `\n関連ログ抜粋:\n${safeExcerpt}`;
+      try {
+        await recordSupabaseSafetyEvent({
+          event_type: "ai_warning",
+          table_id: "複数テーブル",
+          excerpt: safeExcerpt || "運営確認が必要な状況"
+        });
+      } catch (error) {
+        console.error("AI warning event could not be persisted", error);
+      }
+    }
     await sendWebhook(`Matti 15分安全サマリー\n${summary}${excerpts}`);
   } catch (error) {
     console.error("Safety patrol failed", error);

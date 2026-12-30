@@ -3,6 +3,7 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS public.matti_invite_codes (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   code TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL DEFAULT '招待コード',
   passphrase_hash TEXT NOT NULL,
   school_name TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'member'
@@ -15,6 +16,9 @@ CREATE TABLE IF NOT EXISTS public.matti_invite_codes (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT matti_invite_codes_sha256 CHECK (code ~ '^[0-9a-f]{64}$')
 );
+
+ALTER TABLE public.matti_invite_codes
+  ADD COLUMN IF NOT EXISTS label TEXT NOT NULL DEFAULT '招待コード';
 
 ALTER TABLE public.matti_profiles
   ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member',
@@ -77,6 +81,17 @@ CREATE TABLE IF NOT EXISTS public.matti_reports (
 
 CREATE INDEX IF NOT EXISTS matti_reports_status_created_idx
   ON public.matti_reports(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.matti_safety_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  event_type TEXT NOT NULL CHECK (event_type IN ('filter_block', 'ai_warning')),
+  table_id TEXT NOT NULL,
+  excerpt TEXT NOT NULL CHECK (char_length(excerpt) <= 120),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS matti_safety_events_created_idx
+  ON public.matti_safety_events(created_at DESC);
 
 CREATE OR REPLACE FUNCTION public.matti_join_with_invite(
   p_code_hash TEXT,
@@ -188,7 +203,6 @@ AS $$
   WHERE session_row.token_hash = p_token_hash
     AND session_row.revoked_at IS NULL
     AND session_row.expires_at > statement_timestamp()
-    AND invite.is_active
     AND profile.fiscal_year =
       EXTRACT(YEAR FROM timezone('Asia/Tokyo', statement_timestamp()))::INTEGER
       - CASE
@@ -225,7 +239,8 @@ DECLARE
     'matti_othello',
     'matti_invite_codes',
     'matti_sessions',
-    'matti_reports'
+    'matti_reports',
+    'matti_safety_events'
   ];
 BEGIN
   FOR existing_policy IN

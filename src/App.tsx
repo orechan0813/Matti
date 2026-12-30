@@ -2,11 +2,37 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { io, type Socket } from "socket.io-client";
 import type { BoardPost, CafeTable, ChatMessage, PlayerAvatar, Report, RoomState, User } from "./types";
 
-type Screen = "cafe" | "board" | "cards" | "admin";
+type Screen = "cafe" | "board" | "cards" | "admin" | "advisor";
 type Position = { x: number; y: number };
 type Direction = { x: number; y: number };
 
+interface AdvisorInvite {
+  id: string;
+  label: string;
+  school_name: string;
+  role: "member" | "sub_mod" | "admin";
+  max_uses: number;
+  used_count: number;
+  expires_at: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+interface AdvisorSafetyEvent {
+  id: string;
+  event_type: "filter_block" | "ai_warning";
+  table_id: string;
+  excerpt: string;
+  created_at: string;
+}
+
 const colors = ["#f3a55a", "#e98691", "#83b8e3", "#9ac87d", "#bf9be8", "#f0d26c"];
+
+function defaultInviteExpiry(): string {
+  const date = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+  return date.toISOString().slice(0, 16);
+}
 
 async function request<T>(path: string, token: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
@@ -134,6 +160,7 @@ function JoinScreen({ onJoin }: { onJoin: (token: string, user: User) => void })
   const [avatarColor, setAvatarColor] = useState(colors[0]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showSchoolRegistration, setShowSchoolRegistration] = useState(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -155,30 +182,144 @@ function JoinScreen({ onJoin }: { onJoin: (token: string, user: User) => void })
     }
   }
 
-  return <main className="join-page">
-    <div className="join-card pixel-frame">
-      <div className="brand-mark">M</div>
-      <p className="eyebrow">MUSIC CLUB COMMON ROOM</p>
-      <h1>千葉の間へようこそ</h1>
-      <p className="muted">招待された現役部員だけの、安心できるオンライン部室。</p>
+  return <main className={`join-page ${busy ? "is-entering" : ""}`}>
+    <div className="tavern-wall" aria-hidden="true">
+      <div className="tavern-sign"><span>MATTI</span><small>放課後の音楽酒場</small></div>
+      <div className="wall-sconce sconce-left"><i /><b /></div>
+      <div className="wall-sconce sconce-right"><i /><b /></div>
+      <svg className="tavern-guitar" viewBox="0 0 100 250" shapeRendering="crispEdges">
+        <path d="M47 16h10v113h-10z" fill="#d2a35e" />
+        <path d="M44 21h16v6H44zm0 13h16v4H44zm0 13h16v4H44zm0 13h16v4H44zm0 13h16v4H44zm0 13h16v4H44zm-5-69h5v7h-5zm21 0h5v7h-5z" fill="#eed79b" />
+        <path d="M41 121h22v12H41zm-10 13h42v22H31zm-9 22h60v24H22zm9 24h42v16H31z" fill="#b85d45" />
+        <path d="M45 145h14v19H45zm4-20h6v56h-6z" fill="#53382c" />
+        <path d="M12 214h76v8H12zm8 8h60v8H20z" fill="#bd9860" />
+      </svg>
+      <div className="amp-stack"><span>AMP</span><i /><b /><small>♪</small></div>
+      <div className="drum-kit"><i /><b /><em /><span /></div>
+      <div className="wall-picks">◆<br />♫<br />◆</div>
+      <div className="tavern-floor" />
+    </div>
+    <section className="join-card pixel-frame" aria-labelledby="join-title">
+      <div className="join-card-header">
+        <div className="brand-mark" aria-hidden="true">M</div>
+        <p className="eyebrow">AFTER-SCHOOL MUSIC TAVERN</p>
+        <h1 id="join-title">扉の向こうは、放課後。</h1>
+        <p className="muted">仲間の音が待つ、軽音部のオンライン酒場。</p>
+        <div className="window-caption"><span className="cursor-blink">▶</span> 招待された部員の入室受付中</div>
+      </div>
       <form onSubmit={submit}>
-        <label>招待コード<input required value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} autoComplete="off" /></label>
-        <label>部内合言葉<input required type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} /></label>
+        <label>招待コード<input required value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} autoComplete="off" placeholder="招待コードを入力" /></label>
+        <label>部内合言葉<input required type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="current-password" placeholder="合言葉を入力" /></label>
         <div className="form-grid">
-          <label>ニックネーム<input required maxLength={16} value={nickname} onChange={(e) => setNickname(e.target.value)} /></label>
+          <label>ニックネーム<input required maxLength={16} value={nickname} onChange={(e) => setNickname(e.target.value)} autoComplete="nickname" placeholder="表示名" /></label>
           <label>担当パート<select value={part} onChange={(e) => setPart(e.target.value)}>
             <option value="Vo">Vo</option><option value="Gt">Gt</option><option value="Ba">Ba</option><option value="Dr">Dr</option><option value="Key">Key</option><option value="Other">その他</option>
           </select></label>
         </div>
-        <label>バンド名 <span className="optional">（名刺用・任意）</span><input maxLength={40} value={bandName} onChange={(e) => setBandName(e.target.value)} /></label>
+        <label>バンド名 <span className="optional">（名刺用・任意）</span><input maxLength={40} value={bandName} onChange={(e) => setBandName(e.target.value)} placeholder="例：放課後セッションズ" /></label>
         <label>名刺のひとこと <span className="optional">（任意）</span><input maxLength={80} value={tagline} onChange={(e) => setTagline(e.target.value)} placeholder="コピー曲・好きな音楽など" /></label>
-        <div className="color-row"><span>アバターカラー</span>{colors.map((color) => <button key={color} type="button" aria-label={`色 ${color}`} className={`color-dot ${avatarColor === color ? "chosen" : ""}`} style={{ backgroundColor: color }} onClick={() => setAvatarColor(color)} />)}</div>
-        {error && <p className="error">{error}</p>}
-        <button className="primary-button full-width" disabled={busy}>{busy ? "確認中…" : "部室に入る　→"}</button>
+        <div className="color-row"><span>アバターカラー</span>{colors.map((color) => <button key={color} type="button" aria-label={`色 ${color}`} aria-pressed={avatarColor === color} className={`color-dot ${avatarColor === color ? "chosen" : ""}`} style={{ backgroundColor: color }} onClick={() => setAvatarColor(color)} />)}</div>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="primary-button full-width join-button" disabled={busy}>
+          {busy ? <><span className="door-spinner" aria-hidden="true" />扉を開いています…</> : <><span className="cursor-blink" aria-hidden="true">▶</span> 部室に入る</>}
+        </button>
       </form>
+      <div className="school-application">
+        <button type="button" onClick={() => setShowSchoolRegistration(true)}>新規学校登録申請を開く</button>
+      </div>
       <p className="fine-print">本名やSNSアカウントなど、個人情報は入力しないでください。</p>
-    </div>
+    </section>
+    {showSchoolRegistration && <SchoolRegistrationDialog onClose={() => setShowSchoolRegistration(false)} />}
   </main>;
+}
+
+function SchoolRegistrationDialog({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [schoolName, setSchoolName] = useState("");
+  const [clubName, setClubName] = useState("");
+  const [applicantName, setApplicantName] = useState("");
+  const [applicantRole, setApplicantRole] = useState("");
+  const [email, setEmail] = useState("");
+  const [activityMemo, setActivityMemo] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+    return () => dialog?.close();
+  }, []);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/school-registration", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ schoolName, clubName, applicantName, applicantRole, email, activityMemo })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "申請を送信できませんでした。");
+      setSubmitted(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "申請を送信できませんでした。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <dialog
+    ref={dialogRef}
+    className="school-registration-dialog"
+    aria-labelledby="school-registration-title"
+    onCancel={(event) => {
+      event.preventDefault();
+      onClose();
+    }}
+  >
+    <div className="application-window">
+      <header className="application-header">
+        <div>
+          <span className="section-label">GUILD REGISTRATION DESK</span>
+          <h2 id="school-registration-title">新しい学校の登録申請</h2>
+        </div>
+        <button className="application-close" type="button" onClick={onClose} aria-label="申請フォームを閉じる">×</button>
+      </header>
+      {submitted ? <div className="application-success" role="status">
+        <span className="success-icon" aria-hidden="true">✓</span>
+        <h3>申請を運営へ届けました</h3>
+        <p>確認後、登録についてご連絡します。ありがとうございました。</p>
+        <button className="primary-button application-submit" type="button" onClick={onClose}>酒場へ戻る</button>
+      </div> : <>
+        <p className="application-intro">学校と部活動の情報を入力してください。連絡先は運営用Discordにのみ通知され、公開プロフィールには表示されません。</p>
+        <form className="application-form" onSubmit={submit}>
+          <label>学校名<input required maxLength={100} value={schoolName} onChange={(event) => setSchoolName(event.target.value)} placeholder="例：〇〇高等学校" /></label>
+          <label>部活名<input required maxLength={80} value={clubName} onChange={(event) => setClubName(event.target.value)} placeholder="例：軽音楽部" /></label>
+          <div className="application-form-grid">
+            <label>申請者名<input required maxLength={80} value={applicantName} onChange={(event) => setApplicantName(event.target.value)} autoComplete="name" /></label>
+            <label>役職<input required maxLength={40} value={applicantRole} onChange={(event) => setApplicantRole(event.target.value)} placeholder="顧問・副顧問など" /></label>
+          </div>
+          <label>連絡用メールアドレス<input required type="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" placeholder="teacher@example.jp" /></label>
+          <label>活動状況・補足メモ <span className="optional">（任意・1000文字まで）</span>
+            <textarea maxLength={1000} value={activityMemo} onChange={(event) => setActivityMemo(event.target.value)} rows={4} placeholder="活動人数や登録したい理由など" />
+          </label>
+          <label className="application-consent">
+            <input required type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
+            <span>申請内容と連絡先が運営用Discordへ送信されることを確認しました。</span>
+          </label>
+          {error && <p className="error" role="alert">{error}</p>}
+          <button className="primary-button application-submit" disabled={busy}>
+            {busy ? "運営へ送信中…" : <><span className="cursor-blink" aria-hidden="true">▶</span> 申請を送信する</>}
+          </button>
+        </form>
+        <p className="application-footnote">申請受付にはサーバー側のDiscord Webhook設定が必要です。個人のSNS IDは記入しないでください。</p>
+      </>}
+    </div>
+  </dialog>;
 }
 
 function CafeCanvas({ position, tables, user, players, onTableClick }: {
@@ -440,10 +581,147 @@ function AdminScreen({ room, token, refresh }: { room: RoomState; token: string;
   </section>;
 }
 
+function AdvisorScreen({ token, schoolName }: { token: string; schoolName: string }) {
+  const [invites, setInvites] = useState<AdvisorInvite[]>([]);
+  const [reports, setReports] = useState<Report[]>([]);
+  const [safetyEvents, setSafetyEvents] = useState<AdvisorSafetyEvent[]>([]);
+  const [label, setLabel] = useState("");
+  const [inviteSchool, setInviteSchool] = useState(schoolName);
+  const [passphrase, setPassphrase] = useState("");
+  const [role, setRole] = useState<"member" | "sub_mod">("member");
+  const [maxUses, setMaxUses] = useState(25);
+  const [expiresAt, setExpiresAt] = useState(defaultInviteExpiry);
+  const [issuedCode, setIssuedCode] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [inviteResult, activity] = await Promise.all([
+        request<{ invites: AdvisorInvite[] }>("/api/advisor/invites", token),
+        request<{ reports: Report[]; safetyEvents: AdvisorSafetyEvent[] }>("/api/advisor/activity", token)
+      ]);
+      setInvites(inviteResult.invites);
+      setReports(activity.reports);
+      setSafetyEvents(activity.safetyEvents);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "顧問ページを読み込めませんでした。");
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  async function createInvite(event: FormEvent) {
+    event.preventDefault();
+    setCreating(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await request<{ code: string }>("/api/advisor/invites", token, {
+        method: "POST",
+        body: JSON.stringify({
+          label,
+          schoolName: inviteSchool,
+          passphrase,
+          role,
+          maxUses,
+          expiresAt: new Date(expiresAt).toISOString()
+        })
+      });
+      setIssuedCode(result.code);
+      setNotice("招待コードを発行しました。コードはこの画面でのみ表示されます。");
+      setPassphrase("");
+      setLabel("");
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "招待コードを発行できませんでした。");
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function deactivateInvite(invite: AdvisorInvite) {
+    if (!window.confirm(`「${invite.label}」を停止しますか？新規入室に使えなくなります。`)) return;
+    setError("");
+    setNotice("");
+    try {
+      await request(`/api/advisor/invites/${invite.id}/deactivate`, token, { method: "POST", body: JSON.stringify({}) });
+      setNotice("招待コードを停止しました。");
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "招待コードを停止できませんでした。");
+    }
+  }
+
+  return <section className="feature-page advisor-page">
+    <div className="feature-heading"><span>ADVISOR ONLY · STAFF DESK</span><h2>顧問用ページ</h2><p>招待の発行と、安全確認の記録を管理します。</p></div>
+    <div className="advisor-toolbar">
+      <p>運営権限で保護されています。招待コードはDBにハッシュ保存され、発行時のみ表示されます。</p>
+      <button className="primary-button" type="button" onClick={() => void refresh()} disabled={loading}>再読み込み</button>
+    </div>
+    {notice && <p className="inline-notice" role="status">{notice}</p>}
+    {error && <p className="error" role="alert">{error}</p>}
+
+    <h3 className="subheading">招待コードを発行</h3>
+    <form className="advisor-invite-form pixel-frame" onSubmit={(event) => void createInvite(event)}>
+      <label>ラベル<input required maxLength={80} value={label} onChange={(event) => setLabel(event.target.value)} placeholder="例：1年バンド用" /></label>
+      <label>対象校<input required maxLength={100} value={inviteSchool} onChange={(event) => setInviteSchool(event.target.value)} /></label>
+      <div className="advisor-form-grid">
+        <label>入室合言葉<input required type="password" minLength={16} maxLength={256} value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="new-password" /></label>
+        <label>招待する権限<select value={role} onChange={(event) => setRole(event.target.value === "sub_mod" ? "sub_mod" : "member")}>
+          <option value="member">一般部員</option><option value="sub_mod">部長（サブモデレーター）</option>
+        </select></label>
+        <label>最大利用回数<input required type="number" min={1} max={10000} step={1} value={maxUses} onChange={(event) => setMaxUses(Number(event.target.value))} /></label>
+        <label>有効期限<input required type="datetime-local" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} /></label>
+      </div>
+      <button className="primary-button advisor-submit" disabled={creating}>{creating ? "発行中…" : "招待コードを発行する"}</button>
+    </form>
+
+    {issuedCode && <aside className="issued-invite pixel-frame" aria-live="polite">
+      <b>発行されたコード（今すぐ安全な方法で共有してください）</b>
+      <code>{issuedCode}</code>
+      <small>画面を離れると再表示できません。合言葉は別途対象者に伝えてください。</small>
+    </aside>}
+
+    <h3 className="subheading">招待一覧 <span className="count-badge">{invites.length}</span></h3>
+    {loading && !invites.length ? <p className="empty-card">招待一覧を読み込み中…</p> : invites.length
+      ? <div className="invite-list">{invites.map((invite) => {
+        const expired = Date.parse(invite.expires_at) <= Date.now();
+        const exhausted = invite.used_count >= invite.max_uses;
+        const state = !invite.is_active ? "停止中" : expired ? "期限切れ" : exhausted ? "上限到達" : "有効";
+        return <article className="invite-item pixel-frame" key={invite.id}>
+          <div className="invite-item-heading"><div><b>{invite.label}</b><small>{invite.school_name} · {invite.role === "admin" ? "顧問用" : invite.role === "sub_mod" ? "部長用" : "一般部員用"}</small></div><span className={`invite-state ${state === "有効" ? "is-active" : ""}`}>{state}</span></div>
+          <p>利用 {invite.used_count} / {invite.max_uses} 回 · 期限 {new Date(invite.expires_at).toLocaleString("ja-JP")}</p>
+          <small>管理ID {invite.id.slice(0, 8)} · 招待コードは発行時のみ表示</small>
+          {invite.is_active && <button className="danger-button" type="button" onClick={() => void deactivateInvite(invite)}>新規入室を停止</button>}
+        </article>;
+      })}</div>
+      : <p className="empty-card">招待コードはまだありません。</p>}
+
+    <h3 className="subheading">未対応の通報 <span className="count-badge">{reports.length}</span></h3>
+    {reports.length ? <div className="report-list">{reports.map((report) => <article className="report-item" key={report.id}>
+      <b>{report.reportedNickname}</b><span>報告者 {report.reporter}</span><span>{report.reason}</span><small>{new Date(report.createdAt).toLocaleString("ja-JP")}</small>
+    </article>)}</div> : <p className="empty-card">未対応の通報はありません。</p>}
+
+    <h3 className="subheading">安全フィルター・AI検知ログ <span className="count-badge">{safetyEvents.length}</span></h3>
+    <p className="advisor-log-note">個人情報の抜粋はマスキング済みです。通知の詳細は運営用Discordも確認してください。</p>
+    {safetyEvents.length ? <div className="safety-event-list">{safetyEvents.map((entry) => <article className="safety-event pixel-frame" key={entry.id}>
+      <div><b>{entry.event_type === "ai_warning" ? "AI安全警告" : "投稿フィルター遮断"}</b><small>{entry.table_id} · {new Date(entry.created_at).toLocaleString("ja-JP")}</small></div>
+      <p>{entry.excerpt}</p>
+    </article>)}</div> : <p className="empty-card">安全フィルターの検知ログはありません。</p>}
+  </section>;
+}
+
 export default function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem("matti-session"));
   const [user, setUser] = useState<User | null>(null);
-  const [screen, setScreen] = useState<Screen>("cafe");
+  const [screen, setScreen] = useState<Screen>(() => window.location.pathname.replace(/\/$/u, "") === "/advisor" ? "advisor" : "cafe");
   const [position, setPosition] = useState<Position>({ x: 48, y: 59 });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [joystick, setJoystick] = useState<Direction>({ x: 0, y: 0 });
@@ -456,6 +734,21 @@ export default function App() {
   useEffect(() => {
     localStorage.removeItem("matti-user");
   }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setScreen(window.location.pathname.replace(/\/$/u, "") === "/advisor" ? "advisor" : "cafe");
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (screen === "advisor" && user && user.role !== "admin") {
+      setScreen("cafe");
+      window.history.replaceState(null, "", "/");
+    }
+  }, [screen, user]);
 
   useEffect(() => {
     const reset = () => setSelectedId(null);
@@ -527,6 +820,12 @@ export default function App() {
     setToken(nextToken); setUser(nextUser);
   }
 
+  function navigate(nextScreen: Screen) {
+    setScreen(nextScreen);
+    const nextPath = nextScreen === "advisor" ? "/advisor" : "/";
+    if (window.location.pathname !== nextPath) window.history.pushState(null, "", nextPath);
+  }
+
   function leave() {
     if (token) {
       void request("/api/logout", token, { method: "POST" }).catch((error: unknown) => {
@@ -534,6 +833,8 @@ export default function App() {
       });
     }
     localStorage.removeItem("matti-session"); localStorage.removeItem("matti-user");
+    setScreen("cafe");
+    window.history.replaceState(null, "", "/");
     setSelectedId(null); setRoom(null); setToken(null); setUser(null);
   }
 
@@ -558,12 +859,15 @@ export default function App() {
   return <main className="app-shell">
     <div className="watermark" aria-hidden="true">{Array.from({ length: 10 }, (_, index) => <span key={index}>{user.schoolName}　{user.id}</span>)}</div>
     <header className="topbar">
-      <a className="wordmark" onClick={() => setScreen("cafe")}><span className="mini-logo">M</span> Matti <small>CHIBA ROOM</small></a>
+      <a className="wordmark" onClick={() => navigate("cafe")}><span className="mini-logo">M</span> Matti <small>CHIBA ROOM</small></a>
       <nav className="top-nav">
-        <button className={screen === "cafe" ? "active" : ""} onClick={() => setScreen("cafe")}>部室</button>
-        <button className={screen === "board" ? "active" : ""} onClick={() => setScreen("board")}>対バン黒板</button>
-        <button className={screen === "cards" ? "active" : ""} onClick={() => setScreen("cards")}>部活名刺</button>
-        {user.role === "admin" && <button className={screen === "admin" ? "active" : ""} onClick={() => setScreen("admin")}>運営</button>}
+        <button className={screen === "cafe" ? "active" : ""} onClick={() => navigate("cafe")}>部室</button>
+        <button className={screen === "board" ? "active" : ""} onClick={() => navigate("board")}>対バン黒板</button>
+        <button className={screen === "cards" ? "active" : ""} onClick={() => navigate("cards")}>部活名刺</button>
+        {user.role === "admin" && <>
+          <button className={screen === "admin" ? "active" : ""} onClick={() => navigate("admin")}>運営</button>
+          <button className={screen === "advisor" ? "active" : ""} onClick={() => navigate("advisor")}>顧問</button>
+        </>}
       </nav>
       <div className="user-area"><span className="online-count"><i />{room?.usersOnline || 0}人</span><button className="user-chip" onClick={leave}><span className="avatar-mini" style={{ backgroundColor: user.avatarColor }} />{user.nickname}<small>退出</small></button></div>
     </header>
@@ -607,6 +911,7 @@ export default function App() {
     {screen === "board" && room && <BoardScreen token={token} room={room} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} />}
     {screen === "cards" && room && <CardsScreen room={room} token={token} user={user} />}
     {screen === "admin" && room && (user.role === "admin" ? <AdminScreen room={room} token={token} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} /> : <p className="error">運営権限が必要です。</p>)}
+    {screen === "advisor" && user.role === "admin" && <AdvisorScreen token={token} schoolName={user.schoolName} />}
     <footer className="app-footer"><span>© Matti · 千葉の間</span><span>安全な部室から、隣の学校の部室へ。</span>{isStaff && <span className="staff-label">STAFF</span>}</footer>
   </main>;
 }

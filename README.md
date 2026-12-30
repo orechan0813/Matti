@@ -20,12 +20,14 @@ db/supabase_migration.sql    既存Supabaseテーブルへの追加・RLS・認�
 - `SUPABASE_SERVICE_ROLE_KEY`はExpressサーバーだけで使用します。マイグレーションは既存テーブルを含む全MattiテーブルのRLSを有効化し、anon/authenticatedの権限と既存ポリシーを除去して、ブラウザーからの直接読み書きを拒否します。フロントエンドは保護されたExpress APIのみを呼び出します。
 - 部屋の営業時間は日本時間の水・土 20:30–21:30です。UIの移動範囲だけでなくサーバー側でも移動速度とテーブル接近を確認し、部屋外からのSocket.IO参加を拒否します。
 - 入室は招待コード（期限/利用上限/学校紐付け）と部内合言葉を検証し、ニックネーム・パート・色を登録します。個人メール等のアカウント登録やDMはありません。年度は`fiscalYear`として記録します。
+- ログイン画面の学校登録申請は入力をサーバーで検証して`DISCORD_WEBHOOK_URL`へ送ります。Webhook未設定・送信失敗時は受付できなかったことを画面に表示し、アプリは稼働を継続します。申請内容はアプリDBには保存しません。
+- 顧問ページはDBの`admin`ロールだけが閲覧できます。招待コードは曖昧文字を避けて生成し、SHA-256ハッシュのみを保存、発行直後だけ平文を表示します。停止は新規入室を拒否し、既存セッションは期限まで維持します。通報とPIIをマスキングしたフィルター/AI警告ログを顧問ページに表示します。
 - 既定の営業日時は水・土の20:30–21:30（サーバー時間）。開室中であることと、参加者の操作をサーバーで認可します。管理者招待のユーザーは常時開室を切替できます。
 - 発言ごとにPII/NGワードを同期検査します。テーブルの公開話題看板は、5件以上の新着発言かつ前回更新から60秒以上で更新され、監視サマリーとはデータ経路・表示とも別です。
 - 15分ごとの監視要約は運営Webhookにのみ送信します。OpenAIキー未設定時はAI生成をスキップし、看板は固定のお題カードを維持します。
 - 連絡先フィルターはNFKC正規化と文脈判定を行い、判定用LLMが利用できない場合はSNS等の曖昧な投稿を通しません。サーバーは年度・セッション期限・営業時間・ミュート・サーバー側の位置を操作ごとに検証します。部長/運営ロールは招待からサーバーセッションに紐づき、画面上のキャッシュは権限の根拠にしません。
 - 営業終了、日本時間の日付変更、サーバー起動時にチャット履歴と話題看板をインメモリおよびSupabaseから消去します。リアルタイム遮断・通報・AI警告の抜粋はPIIを伏せて運営Webhookに送ります。Webhook未設定時は外部記録されません。
-- Supabase RPC `matti_join_with_invite()` は招待利用上限の原子的な更新、プロフィール作成、セッション発行をまとめて実施します。`matti_validate_session()` は各REST要求、Socket.IO接続、参加・着席・発言などの保護対象イベントでトークン期限・年度・招待の有効性を検証します。
+- Supabase RPC `matti_join_with_invite()` は招待の有効状態・期限・利用上限を原子的に確認し、利用数更新・プロフィール作成・セッション発行をまとめて実施します。`matti_validate_session()` は各REST要求、Socket.IO接続、参加・着席・発言などの保護対象イベントでトークン期限・年度を検証します。招待停止は新規入室のみを止め、既存セッションは期限まで有効です。
 - アバター配置・接近判定はCanvas上の簡易表示です。椅子は6席で、立ち見は席数に数えません。移動開始時はチャットを即時閉じます。
 
 ## 2. DBスキーマ
@@ -35,17 +37,18 @@ db/supabase_migration.sql    既存Supabaseテーブルへの追加・RLS・認�
 | テーブル | 役割 |
 |---|---|
 | `matti_profiles` | プロフィール、DB側ロール、年度、ミュート、招待参照 |
-| `matti_invite_codes` | SHA-256招待コード、scrypt合言葉ハッシュ、期限・利用上限 |
+| `matti_invite_codes` | SHA-256招待コード、ラベル、scrypt合言葉ハッシュ、期限・利用上限 |
 | `matti_sessions` | ランダムなセッション資格情報のハッシュ、期限、失効状態 |
 | `matti_tables` | 既存テーブルにリアルタイム話題看板・更新時刻を追加 |
 | `matti_reports` | 通報者・対象・テーブル・理由・処理状態 |
+| `matti_safety_events` | 個人情報をマスキングしたフィルター遮断・AI警告の抜粋 |
 | `matti_seats`, `matti_messages`, `matti_presence`, `matti_cards`, `matti_othello` | 既存テーブル。RLSでクライアント直接アクセスを拒否 |
 
 すべての既存・追加テーブルにクライアント拒否ポリシーを設定します。サーバーがservice-roleで認可後にだけ操作します。テーブル行の`id`はアプリ側テーブルID（`table-1`等）と一致させてください。
 
 ## 3. 環境変数
 
-`.env.example`に`SUPABASE_URL`とサーバー専用`SUPABASE_SERVICE_ROLE_KEY`を設定してください。Anon keyをサーバー認証用に使わず、service-role keyは`VITE_`変数に置かないでください。初期招待は`INVITE_CODE`、`ROOM_PASSPHRASE`、`INVITE_SCHOOL`、`INVITE_ROLE`、`INVITE_MAX_USES`、`INVITE_EXPIRES_AT`を設定して`npm run invite:create`で登録します。複数ロールの招待は値を変えてコマンドを複数回実行します。招待コード・合言葉はそれぞれ20文字・16文字以上のランダム値を使ってください。
+`.env.example`に`SUPABASE_URL`とサーバー専用`SUPABASE_SERVICE_ROLE_KEY`を設定してください。Anon keyや`DISCORD_WEBHOOK_URL`などの秘密情報を`VITE_`変数に置かないでください。学校登録申請のDiscord Webhookをサーバー環境変数`DISCORD_WEBHOOK_URL`に設定します。初期招待は`INVITE_CODE`、`ROOM_PASSPHRASE`、`INVITE_SCHOOL`、`INVITE_ROLE`、`INVITE_MAX_USES`、`INVITE_EXPIRES_AT`を設定して`npm run invite:create`で登録できます。顧問ページの招待発行にはDBの管理者ロールが必要です。招待コード・合言葉はそれぞれ20文字・16文字以上のランダム値を使ってください。
 
 ## 4. 実装ステップ
 

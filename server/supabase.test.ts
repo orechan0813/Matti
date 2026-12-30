@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createPassphraseHash, hashInviteCode, verifyPassphrase } from "./supabase.ts";
+import { createPassphraseHash, generateInviteCode, hashInviteCode, verifyPassphrase } from "./supabase.ts";
+
+test("generated invite codes are readable and exclude ambiguous characters", () => {
+  const code = generateInviteCode();
+  assert.equal(code.length, 24);
+  assert.match(code, /^[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]+$/u);
+  assert.doesNotMatch(code, /[01IOil]/u);
+});
 
 test("invite codes are stored as SHA-256 digests, never as plaintext", () => {
   const code = "secure-test-invite-code-123456";
