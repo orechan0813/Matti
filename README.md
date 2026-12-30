@@ -21,6 +21,7 @@ db/supabase_migration.sql    既存Supabaseテーブルへの追加・RLS・認�
 - 部屋の営業時間は日本時間の水・土 20:30–21:30です。UIの移動範囲だけでなくサーバー側でも移動速度とテーブル接近を確認し、部屋外からのSocket.IO参加を拒否します。
 - 入室は招待コード（期限/利用上限/学校紐付け）と部内合言葉を検証し、ニックネーム・パート・色を登録します。個人メール等のアカウント登録やDMはありません。年度は`fiscalYear`として記録します。
 - ログイン画面の学校登録申請は入力をサーバーで検証して`DISCORD_WEBHOOK_URL`へ送ります。Webhook未設定・送信失敗時は受付できなかったことを画面に表示し、アプリは稼働を継続します。申請内容はアプリDBには保存しません。
+- Vercelでは`/api/school-registration`の同一オリジンFunctionが申請を受け付けます。Vercel Project Settingsのサーバー環境変数に`DISCORD_WEBHOOK_URL`を設定し、`VITE_API_URL`は設定しないでください。`npm start`/`npm run dev:server`は同じExpress実装を`server.js`経由で起動し、Codespacesではポート3001をprivateで転送します。
 - 顧問ページはDBの`admin`ロールだけが閲覧できます。招待コードは曖昧文字を避けて生成し、SHA-256ハッシュのみを保存、発行直後だけ平文を表示します。停止は新規入室を拒否し、既存セッションは期限まで維持します。通報とPIIをマスキングしたフィルター/AI警告ログを顧問ページに表示します。
 - 既定の営業日時は水・土の20:30–21:30（サーバー時間）。開室中であることと、参加者の操作をサーバーで認可します。管理者招待のユーザーは常時開室を切替できます。
 - 発言ごとにPII/NGワードを同期検査します。テーブルの公開話題看板は、5件以上の新着発言かつ前回更新から60秒以上で更新され、監視サマリーとはデータ経路・表示とも別です。
@@ -70,5 +71,7 @@ npm run dev
 初期招待は`npm run invite:create`で登録します。部長・運営招待は`INVITE_ROLE=sub_mod`または`INVITE_ROLE=admin`に変更し、別の招待コードで同コマンドを実行してください。各招待コードと合言葉はそれぞれ20文字・16文字以上のランダム値にしてください。
 
 本番ビルドは`npm run build`の後、`NODE_ENV=production npm start`でExpressが`dist/`も配信します。本番ではSupabase URLとservice-role keyが必須です。
+
+Vercelでは静的フロントエンドと`api/school-registration.ts`がデプロイされます。VercelのProduction/Preview環境ごとにサーバー側`DISCORD_WEBHOOK_URL`を設定してください。申請画面は相対パス`/api/school-registration`へ送信するため、Codespacesの転送URLを本番の`VITE_API_URL`に設定する必要はありません。Expressを別オリジンから直接呼ぶ場合は、そのUIのOriginを`CLIENT_ORIGIN`に追加してください。
 
 フィルター・年度境界・日次消去のテストは`npm test`で実行します。

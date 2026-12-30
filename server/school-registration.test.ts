@@ -4,6 +4,7 @@ import {
   createSchoolRegistrationWebhookBody,
   parseSchoolRegistration
 } from "./school-registration.ts";
+import { schoolRegistrationHandler } from "../api/school-registration.ts";
 
 const validApplication = {
   schoolName: "  桜高校  ",
@@ -42,4 +43,100 @@ test("Discord notification formats every field and disables mentions", () => {
   assert.equal(payload.embeds[0].fields.length, 6);
   assert.equal(payload.embeds[0].fields[0].value, "軽音\\_\\*部\\* @everyone");
   assert.match(payload.embeds[0].fields[5].value, /次回ライブ予定/u);
+});
+
+class MockApiResponse {
+  statusCode = 200;
+  headers = new Map<string, string>();
+  body: unknown;
+  ended = false;
+
+  setHeader(name: string, value: string): void {
+    this.headers.set(name.toLowerCase(), value);
+  }
+
+  status(code: number): this {
+    this.statusCode = code;
+    return this;
+  }
+
+  json(body: unknown): this {
+    this.body = body;
+    return this;
+  }
+
+  end(): this {
+    this.ended = true;
+    return this;
+  }
+}
+
+test("Vercel API answers same-origin preflight and denies an untrusted origin", async () => {
+  const allowedResponse = new MockApiResponse();
+  await schoolRegistrationHandler({
+    method: "OPTIONS",
+    headers: { host: "matti-silk.vercel.app", origin: "https://matti-silk.vercel.app" }
+  }, allowedResponse);
+  assert.equal(allowedResponse.statusCode, 204);
+  assert.equal(allowedResponse.headers.get("access-control-allow-origin"), "https://matti-silk.vercel.app");
+
+  const deniedResponse = new MockApiResponse();
+  await schoolRegistrationHandler({
+    method: "OPTIONS",
+    headers: { host: "matti-silk.vercel.app", origin: "https://untrusted.example" }
+  }, deniedResponse);
+  assert.equal(deniedResponse.statusCode, 403);
+});
+
+test("Vercel API validates submissions and reports a missing webhook without accepting them", async () => {
+  const previousWebhook = process.env.DISCORD_WEBHOOK_URL;
+  delete process.env.DISCORD_WEBHOOK_URL;
+  try {
+    const invalidResponse = new MockApiResponse();
+    await schoolRegistrationHandler({
+      method: "POST",
+      headers: { host: "matti-silk.vercel.app", origin: "https://matti-silk.vercel.app" },
+      body: { schoolName: "" }
+    }, invalidResponse);
+    assert.equal(invalidResponse.statusCode, 400);
+
+    const validResponse = new MockApiResponse();
+    await schoolRegistrationHandler({
+      method: "POST",
+      headers: { host: "matti-silk.vercel.app", origin: "https://matti-silk.vercel.app" },
+      body: validApplication
+    }, validResponse);
+    assert.equal(validResponse.statusCode, 503);
+    assert.deepEqual(validResponse.body, {
+      error: "申請窓口は現在準備中です。顧問の先生を通じて運営へご相談ください。"
+    });
+  } finally {
+    if (previousWebhook === undefined) delete process.env.DISCORD_WEBHOOK_URL;
+    else process.env.DISCORD_WEBHOOK_URL = previousWebhook;
+  }
+});
+
+test("Vercel API returns success only after the Discord webhook accepts the application", async () => {
+  const previousWebhook = process.env.DISCORD_WEBHOOK_URL;
+  const originalFetch = globalThis.fetch;
+  let webhookPayload: { embeds?: Array<{ fields?: Array<{ value: string }> }> } | undefined;
+  process.env.DISCORD_WEBHOOK_URL = "https://discord.example/webhook";
+  globalThis.fetch = async (_input, init) => {
+    webhookPayload = JSON.parse(String(init?.body)) as typeof webhookPayload;
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const response = new MockApiResponse();
+    await schoolRegistrationHandler({
+      method: "POST",
+      headers: { host: "matti-silk.vercel.app", origin: "https://matti-silk.vercel.app" },
+      body: validApplication
+    }, response);
+    assert.equal(response.statusCode, 201);
+    assert.equal(webhookPayload?.embeds?.[0].fields?.length, 6);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousWebhook === undefined) delete process.env.DISCORD_WEBHOOK_URL;
+    else process.env.DISCORD_WEBHOOK_URL = previousWebhook;
+  }
 });

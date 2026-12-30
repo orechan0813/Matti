@@ -1,0 +1,12 @@
+{
+  "name": "Matti",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:1-22-bookworm",
+  "forwardPorts": [3001],
+  "portsAttributes": {
+    "3001": {
+      "label": "Matti API",
+      "onAutoForward": "notify",
+      "visibility": "private"
+    }
+  }
+}

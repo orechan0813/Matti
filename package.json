@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:client\"",
-    "dev:server": "tsx watch server/index.ts",
+    "dev:server": "tsx watch server.js",
     "dev:client": "vite",
     "build": "tsc -b && vite build",
-    "start": "tsx server/index.ts",
+    "start": "tsx server.js",
     "typecheck": "tsc -b --pretty",
     "test": "tsx --test server/*.test.ts",
     "invite:create": "tsx server/create-invite.ts"

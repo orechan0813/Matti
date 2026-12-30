@@ -59,3 +59,20 @@ export function createSchoolRegistrationWebhookBody(application: SchoolRegistrat
     }]
   };
 }
+
+export async function forwardSchoolRegistration(
+  application: SchoolRegistration,
+  webhookUrl: string
+): Promise<boolean> {
+  try {
+    const response = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(createSchoolRegistrationWebhookBody(application)),
+      signal: AbortSignal.timeout(10_000)
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}

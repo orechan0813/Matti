@@ -257,8 +257,7 @@ function SchoolRegistrationDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError("");
     try {
-      const apiBaseUrl = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
-      const response = await fetch(`${apiBaseUrl}/api/school-registration`, {
+      const response = await fetch("/api/school-registration", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ schoolName, clubName, applicantName, applicantRole, email, activityMemo })

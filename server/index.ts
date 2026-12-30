@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+import cors from "cors";
 import { Server } from "socket.io";
 import { makePatrolSummary, makeTopic } from "./ai.ts";
 import {
@@ -22,7 +23,7 @@ import {
   users
 } from "./store.ts";
 import { isMessageSafe, redactSafetyExcerpt, safetySummaryPrompt } from "./safety.ts";
-import { createSchoolRegistrationWebhookBody, parseSchoolRegistration } from "./school-registration.ts";
+import { forwardSchoolRegistration, parseSchoolRegistration } from "./school-registration.ts";
 import { canMuteTarget, isNearPoint, roomActionDenial } from "./policy.ts";
 import {
   findInvitation,
@@ -53,8 +54,13 @@ import type { Role, User } from "../src/types.ts";
 
 const app = express();
 const httpServer = createServer(app);
+const allowedClientOrigins = [...new Set([
+  "http://localhost:5173",
+  "https://matti-silk.vercel.app",
+  ...(process.env.CLIENT_ORIGIN || "").split(",").map((origin) => origin.trim()).filter(Boolean)
+])];
 const io = new Server(httpServer, {
-  cors: { origin: process.env.CLIENT_ORIGIN || "http://localhost:5173" }
+  cors: { origin: allowedClientOrigins }
 });
 const port = Number(process.env.PORT) || 3001;
 const socketUsers = new Map<string, User>();
@@ -68,6 +74,12 @@ if (process.env.NODE_ENV === "production"
   throw new Error("Production requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.");
 }
 
+app.use(cors({
+  origin: allowedClientOrigins,
+  methods: ["GET", "POST", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+  maxAge: 86400
+}));
 app.use(express.json({ limit: "16kb" }));
 app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -252,19 +264,9 @@ async function recordFilterDetection(source: string, message: string): Promise<v
 async function sendSchoolRegistrationWebhook(application: ReturnType<typeof parseSchoolRegistration>): Promise<boolean> {
   const url = process.env.DISCORD_WEBHOOK_URL;
   if (!url || !application) return false;
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(createSchoolRegistrationWebhookBody(application)),
-      signal: AbortSignal.timeout(10_000)
-    });
-    if (!response.ok) console.error(`School registration Discord webhook failed (${response.status}).`);
-    return response.ok;
-  } catch {
-    console.error("School registration Discord webhook request failed.");
-    return false;
-  }
+  const sent = await forwardSchoolRegistration(application, url);
+  if (!sent) console.error("School registration Discord webhook request failed.");
+  return sent;
 }
 
 function serializeTables(userId: string) {
@@ -1091,7 +1093,7 @@ if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
   await clearSupabaseDailyChatState();
 }
 
-httpServer.listen(port, () => {
+httpServer.listen(port, "0.0.0.0", () => {
   console.log(`Matti server listening on http://localhost:${port}`);
 });
 
