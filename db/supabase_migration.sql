@@ -51,10 +51,11 @@ ALTER TABLE public.matti_tables
   ADD COLUMN IF NOT EXISTS current_topic TEXT,
   ADD COLUMN IF NOT EXISTS topic_updated_at TIMESTAMPTZ;
 
+-- Existing matti_profiles.user_id is TEXT, so profile-linked IDs must also be TEXT.
 CREATE TABLE IF NOT EXISTS public.matti_sessions (
   token_hash TEXT PRIMARY KEY
     CHECK (token_hash ~ '^[0-9a-f]{64}$'),
-  user_id UUID NOT NULL
+  user_id TEXT NOT NULL
     REFERENCES public.matti_profiles(user_id) ON DELETE CASCADE,
   invite_code_id UUID
     REFERENCES public.matti_invite_codes(id) ON DELETE SET NULL,
@@ -68,9 +69,9 @@ CREATE INDEX IF NOT EXISTS matti_sessions_user_id_idx
 
 CREATE TABLE IF NOT EXISTS public.matti_reports (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  reporter_id UUID NOT NULL
+  reporter_id TEXT NOT NULL
     REFERENCES public.matti_profiles(user_id) ON DELETE CASCADE,
-  target_user_id UUID NOT NULL
+  target_user_id TEXT NOT NULL
     REFERENCES public.matti_profiles(user_id) ON DELETE CASCADE,
   table_id TEXT NOT NULL,
   reason TEXT NOT NULL CHECK (char_length(reason) <= 280),
@@ -92,6 +93,106 @@ CREATE TABLE IF NOT EXISTS public.matti_safety_events (
 
 CREATE INDEX IF NOT EXISTS matti_safety_events_created_idx
   ON public.matti_safety_events(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.matti_school_registrations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  school_name TEXT NOT NULL CHECK (char_length(school_name) <= 100),
+  club_name TEXT NOT NULL CHECK (char_length(club_name) <= 80),
+  applicant_name TEXT NOT NULL CHECK (char_length(applicant_name) <= 80),
+  applicant_role TEXT NOT NULL CHECK (char_length(applicant_role) <= 40),
+  applicant_email TEXT NOT NULL CHECK (char_length(applicant_email) <= 254),
+  advisor_email TEXT NOT NULL CHECK (char_length(advisor_email) <= 254),
+  activity_memo TEXT NOT NULL DEFAULT '' CHECK (char_length(activity_memo) <= 1000),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'approved', 'rejected')),
+  notification_status TEXT NOT NULL DEFAULT 'not_sent'
+    CHECK (notification_status IN ('not_sent', 'pending', 'sent', 'failed')),
+  submitted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at TIMESTAMPTZ,
+  decided_by TEXT REFERENCES public.matti_profiles(user_id) ON DELETE SET NULL,
+  invite_code_id UUID REFERENCES public.matti_invite_codes(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS matti_school_registrations_status_submitted_idx
+  ON public.matti_school_registrations(status, submitted_at DESC);
+
+CREATE OR REPLACE FUNCTION public.matti_approve_school_registration(
+  p_registration_id UUID,
+  p_invite_code_hash TEXT,
+  p_passphrase_hash TEXT,
+  p_max_uses INTEGER,
+  p_expires_at TIMESTAMPTZ,
+  p_decided_by TEXT
+)
+RETURNS TABLE (
+  registration_id UUID,
+  school_name TEXT,
+  applicant_name TEXT,
+  applicant_email TEXT,
+  advisor_email TEXT,
+  invite_code_id UUID
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  registration public.matti_school_registrations%ROWTYPE;
+  new_invite_id UUID;
+BEGIN
+  SELECT * INTO registration
+  FROM public.matti_school_registrations AS application
+  WHERE application.id = p_registration_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR NOT (
+    registration.status = 'pending'
+    OR (registration.status = 'approved' AND registration.notification_status = 'failed')
+  ) THEN
+    RETURN;
+  END IF;
+
+  IF p_expires_at <= statement_timestamp()
+    OR p_expires_at > statement_timestamp() + INTERVAL '30 minutes 5 seconds'
+    OR p_invite_code_hash !~ '^[0-9a-f]{64}$'
+    OR p_passphrase_hash !~ '^scrypt[$]16384[$]8[$]1[$][0-9a-f]{32}[$][0-9a-f]{128}$'
+    OR p_max_uses < 1 OR p_max_uses > 10000 THEN
+    RAISE EXCEPTION 'Invalid approval invitation parameters';
+  END IF;
+
+  IF registration.invite_code_id IS NOT NULL THEN
+    UPDATE public.matti_invite_codes
+    SET is_active = false
+    WHERE id = registration.invite_code_id;
+  END IF;
+
+  INSERT INTO public.matti_invite_codes (
+    code, label, passphrase_hash, school_name, role, max_uses, expires_at, is_active
+  ) VALUES (
+    p_invite_code_hash,
+    '学校登録承認: ' || registration.school_name,
+    p_passphrase_hash,
+    registration.school_name,
+    'member',
+    p_max_uses,
+    p_expires_at,
+    true
+  )
+  RETURNING id INTO new_invite_id;
+
+  UPDATE public.matti_school_registrations AS application
+  SET status = 'approved',
+      notification_status = 'pending',
+      decided_at = statement_timestamp(),
+      decided_by = p_decided_by,
+      invite_code_id = new_invite_id
+  WHERE application.id = p_registration_id;
+
+  RETURN QUERY
+  SELECT registration.id, registration.school_name, registration.applicant_name,
+         registration.applicant_email, registration.advisor_email, new_invite_id;
+END;
+$$;
 
 CREATE OR REPLACE FUNCTION public.matti_join_with_invite(
   p_code_hash TEXT,
@@ -153,22 +254,22 @@ BEGIN
     user_id, nickname, avatar, school_name, part, favorite_band, bio,
     auth_provider, updated_at, role, fiscal_year, muted_until, invite_code_id
   ) VALUES (
-    p_user_id, p_nickname, p_avatar, invitation.school_name, p_part,
+    p_user_id::TEXT, p_nickname, p_avatar, invitation.school_name, p_part,
     p_favorite_band, p_bio, 'invite', statement_timestamp(),
     invitation.role, current_fiscal_year, NULL, invitation.id
   );
 
   INSERT INTO public.matti_sessions(token_hash, user_id, invite_code_id, expires_at)
-  VALUES (p_token_hash, p_user_id, invitation.id, session_expiry);
+  VALUES (p_token_hash, p_user_id::TEXT, invitation.id, session_expiry);
 
   RETURN QUERY
-  SELECT profile.user_id, profile.nickname::TEXT, profile.avatar::TEXT,
+  SELECT profile.user_id::UUID, profile.nickname::TEXT, profile.avatar::TEXT,
          profile.school_name::TEXT, profile.part::TEXT,
          profile.favorite_band::TEXT, profile.bio::TEXT, profile.role::TEXT,
          profile.fiscal_year, profile.muted_until, profile.invite_code_id,
          session_expiry
   FROM public.matti_profiles AS profile
-  WHERE profile.user_id = p_user_id;
+  WHERE profile.user_id = p_user_id::TEXT;
 END;
 $$;
 
@@ -192,7 +293,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
-  SELECT profile.user_id, profile.nickname::TEXT, profile.avatar::TEXT,
+  SELECT profile.user_id::UUID, profile.nickname::TEXT, profile.avatar::TEXT,
          profile.school_name::TEXT, profile.part::TEXT,
          profile.favorite_band::TEXT, profile.bio::TEXT, profile.role::TEXT,
          profile.fiscal_year, profile.muted_until, profile.invite_code_id,
@@ -240,7 +341,8 @@ DECLARE
     'matti_invite_codes',
     'matti_sessions',
     'matti_reports',
-    'matti_safety_events'
+    'matti_safety_events',
+    'matti_school_registrations'
   ];
 BEGIN
   FOR existing_policy IN
@@ -273,11 +375,17 @@ REVOKE ALL ON FUNCTION public.matti_join_with_invite(
 ) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.matti_validate_session(TEXT)
   FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.matti_approve_school_registration(
+  UUID, TEXT, TEXT, INTEGER, TIMESTAMPTZ, TEXT
+) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.matti_join_with_invite(
   TEXT, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
 ) TO service_role;
 GRANT EXECUTE ON FUNCTION public.matti_validate_session(TEXT)
   TO service_role;
+GRANT EXECUTE ON FUNCTION public.matti_approve_school_registration(
+  UUID, TEXT, TEXT, INTEGER, TIMESTAMPTZ, TEXT
+) TO service_role;
 REVOKE ALL ON FUNCTION public.matti_clear_daily_chat_state()
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.matti_clear_daily_chat_state()

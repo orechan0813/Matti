@@ -1,9 +1,12 @@
+import { persistSchoolRegistration } from "../server/supabase.ts";
+
 export interface SchoolRegistration {
   schoolName: string;
   clubName: string;
   applicantName: string;
   applicantRole: string;
   email: string;
+  advisorEmail: string;
   activityMemo: string;
 }
 
@@ -22,18 +25,21 @@ export function parseSchoolRegistration(input: unknown): SchoolRegistration | nu
   const applicantName = cleanRequired(data.applicantName, 80);
   const applicantRole = cleanRequired(data.applicantRole, 40);
   const email = cleanRequired(data.email, 254);
+  const advisorEmail = cleanRequired(data.advisorEmail, 254);
   const activityMemo = data.activityMemo === undefined
     ? ""
     : typeof data.activityMemo === "string" ? data.activityMemo.trim() : null;
 
   if (!schoolName || !clubName || !applicantName || !applicantRole || !email
+    || !advisorEmail
     || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)
+    || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(advisorEmail)
     || activityMemo === null || activityMemo.length > 1000
     || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(activityMemo)) {
     return null;
   }
 
-  return { schoolName, clubName, applicantName, applicantRole, email, activityMemo };
+  return { schoolName, clubName, applicantName, applicantRole, email, advisorEmail, activityMemo };
 }
 
 function escapeDiscordMarkdown(value: string): string {
@@ -52,6 +58,7 @@ export function createSchoolRegistrationWebhookBody(application: SchoolRegistrat
         { name: "申請者", value: escapeDiscordMarkdown(application.applicantName), inline: true },
         { name: "役職", value: escapeDiscordMarkdown(application.applicantRole), inline: true },
         { name: "連絡用メール", value: escapeDiscordMarkdown(application.email), inline: true },
+        { name: "顧問メール", value: escapeDiscordMarkdown(application.advisorEmail), inline: true },
         { name: "活動状況・補足メモ", value: escapeDiscordMarkdown(application.activityMemo || "記載なし"), inline: false }
       ],
       footer: { text: "Matti 運営用・申請者情報を含みます" },
@@ -77,6 +84,13 @@ export async function forwardSchoolRegistration(
   }
 }
 
+export const SCHOOL_APPROVAL_INVITE_MAX_USES = 25;
+export const SCHOOL_APPROVAL_INVITE_TTL_MS = 30 * 60 * 1000;
+
+export function schoolApprovalInviteExpiry(now = new Date()): string {
+  return new Date(now.getTime() + SCHOOL_APPROVAL_INVITE_TTL_MS).toISOString();
+}
+
 interface ApiRequest {
   method?: string;
   headers: Record<string, string | string[] | undefined>;
@@ -89,6 +103,16 @@ interface ApiResponse {
   json(body: unknown): this;
   end(): this;
 }
+
+export interface SchoolRegistrationHandlerDependencies {
+  persist: (application: SchoolRegistration) => Promise<unknown>;
+  notifyDiscord: (application: SchoolRegistration, webhookUrl: string) => Promise<boolean>;
+}
+
+const defaultDependencies: SchoolRegistrationHandlerDependencies = {
+  persist: persistSchoolRegistration,
+  notifyDiscord: forwardSchoolRegistration
+};
 
 function firstHeader(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
@@ -126,7 +150,11 @@ function parseRequestBody(body: unknown): unknown {
   }
 }
 
-export async function schoolRegistrationHandler(request: ApiRequest, response: ApiResponse): Promise<void> {
+export async function schoolRegistrationHandler(
+  request: ApiRequest,
+  response: ApiResponse,
+  dependencies: SchoolRegistrationHandlerDependencies = defaultDependencies
+): Promise<void> {
   const origin = firstHeader(request.headers.origin);
   const trustedOrigin = !origin || isTrustedOrigin(request, origin);
 
@@ -160,15 +188,24 @@ export async function schoolRegistrationHandler(request: ApiRequest, response: A
     response.status(400).json({ error: "入力内容を確認してください。必須項目・文字数・メールアドレスをご確認ください。" });
     return;
   }
-  const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
-  if (!webhookUrl) {
-    response.status(503).json({ error: "申請窓口は現在準備中です。顧問の先生を通じて運営へご相談ください。" });
+  try {
+    await dependencies.persist(application);
+  } catch (error) {
+    console.error("Vercel school registration persistence failed.", error);
+    response.status(503).json({ error: "申請を保存できませんでした。時間をおいて再度お試しください。" });
     return;
   }
-  if (!await forwardSchoolRegistration(application, webhookUrl)) {
-    console.error("Vercel school registration Discord notification failed.");
-    response.status(503).json({ error: "申請を運営へ届けられませんでした。時間をおいて再度お試しください。" });
-    return;
+  const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
+  if (webhookUrl) {
+    try {
+      if (!await dependencies.notifyDiscord(application, webhookUrl)) {
+        console.error("Vercel school registration Discord notification failed.");
+      }
+    } catch (error) {
+      console.error("Vercel school registration Discord notification failed.", error);
+    }
+  } else {
+    console.warn("DISCORD_WEBHOOK_URL is not configured; school registration was saved without Discord notification.");
   }
   response.status(201).json({ ok: true });
 }

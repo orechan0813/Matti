@@ -18,6 +18,22 @@ interface AdvisorInvite {
   created_at: string;
 }
 
+interface AdvisorSchoolRegistration {
+  id: string;
+  school_name: string;
+  club_name: string;
+  applicant_name: string;
+  applicant_role: string;
+  applicant_email: string;
+  advisor_email: string;
+  activity_memo: string;
+  status: "pending" | "approved" | "rejected";
+  notification_status: "not_sent" | "pending" | "sent" | "failed";
+  submitted_at: string;
+  decided_at: string | null;
+  invite_code_id: string | null;
+}
+
 interface AdvisorSafetyEvent {
   id: string;
   event_type: "filter_block" | "ai_warning";
@@ -240,6 +256,7 @@ function SchoolRegistrationDialog({ onClose }: { onClose: () => void }) {
   const [applicantName, setApplicantName] = useState("");
   const [applicantRole, setApplicantRole] = useState("");
   const [email, setEmail] = useState("");
+  const [advisorEmail, setAdvisorEmail] = useState("");
   const [activityMemo, setActivityMemo] = useState("");
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -260,7 +277,7 @@ function SchoolRegistrationDialog({ onClose }: { onClose: () => void }) {
       const response = await fetch("/api/school-registration", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ schoolName, clubName, applicantName, applicantRole, email, activityMemo })
+        body: JSON.stringify({ schoolName, clubName, applicantName, applicantRole, email, advisorEmail, activityMemo })
       });
       const result = await response.json() as { error?: string };
       if (!response.ok) throw new Error(result.error || "申請を送信できませんでした。");
@@ -294,7 +311,7 @@ function SchoolRegistrationDialog({ onClose }: { onClose: () => void }) {
         <p>確認後、登録についてご連絡します。ありがとうございました。</p>
         <button className="primary-button application-submit" type="button" onClick={onClose}>酒場へ戻る</button>
       </div> : <>
-        <p className="application-intro">学校と部活動の情報を入力してください。連絡先は運営用Discordにのみ通知され、公開プロフィールには表示されません。</p>
+        <p className="application-intro">学校と部活動の情報を入力してください。連絡先は運営用Discordへ通知され、承認時には申請者・顧問の両方へ招待情報をメールします。</p>
         <form className="application-form" onSubmit={submit}>
           <label>学校名<input required maxLength={100} value={schoolName} onChange={(event) => setSchoolName(event.target.value)} placeholder="例：〇〇高等学校" /></label>
           <label>部活名<input required maxLength={80} value={clubName} onChange={(event) => setClubName(event.target.value)} placeholder="例：軽音楽部" /></label>
@@ -303,12 +320,13 @@ function SchoolRegistrationDialog({ onClose }: { onClose: () => void }) {
             <label>役職<input required maxLength={40} value={applicantRole} onChange={(event) => setApplicantRole(event.target.value)} placeholder="顧問・副顧問など" /></label>
           </div>
           <label>連絡用メールアドレス<input required type="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" placeholder="teacher@example.jp" /></label>
+          <label>顧問のメールアドレス<input required type="email" maxLength={254} value={advisorEmail} onChange={(event) => setAdvisorEmail(event.target.value)} autoComplete="email" placeholder="advisor@example.jp" /></label>
           <label>活動状況・補足メモ <span className="optional">（任意・1000文字まで）</span>
             <textarea maxLength={1000} value={activityMemo} onChange={(event) => setActivityMemo(event.target.value)} rows={4} placeholder="活動人数や登録したい理由など" />
           </label>
           <label className="application-consent">
             <input required type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
-            <span>申請内容と連絡先が運営用Discordへ送信されることを確認しました。</span>
+            <span>申請内容と連絡先が運営用Discordへ送信され、承認時には両方のメールアドレスへ招待情報が送信されることを確認しました。</span>
           </label>
           {error && <p className="error" role="alert">{error}</p>}
           <button className="primary-button application-submit" disabled={busy}>
@@ -582,6 +600,7 @@ function AdminScreen({ room, token, refresh }: { room: RoomState; token: string;
 
 function AdvisorScreen({ token, schoolName }: { token: string; schoolName: string }) {
   const [invites, setInvites] = useState<AdvisorInvite[]>([]);
+  const [schoolRegistrations, setSchoolRegistrations] = useState<AdvisorSchoolRegistration[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
   const [safetyEvents, setSafetyEvents] = useState<AdvisorSafetyEvent[]>([]);
   const [label, setLabel] = useState("");
@@ -595,18 +614,21 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [processingRegistrationId, setProcessingRegistrationId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [inviteResult, activity] = await Promise.all([
+      const [inviteResult, activity, registrationResult] = await Promise.all([
         request<{ invites: AdvisorInvite[] }>("/api/advisor/invites", token),
-        request<{ reports: Report[]; safetyEvents: AdvisorSafetyEvent[] }>("/api/advisor/activity", token)
+        request<{ reports: Report[]; safetyEvents: AdvisorSafetyEvent[] }>("/api/advisor/activity", token),
+        request<{ registrations: AdvisorSchoolRegistration[] }>("/api/advisor/school-registrations", token)
       ]);
       setInvites(inviteResult.invites);
       setReports(activity.reports);
       setSafetyEvents(activity.safetyEvents);
+      setSchoolRegistrations(registrationResult.registrations);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "顧問ページを読み込めませんでした。");
     } finally {
@@ -658,6 +680,30 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
     }
   }
 
+  async function decideSchoolRegistration(registration: AdvisorSchoolRegistration, decision: "approve" | "reject") {
+    const isRetry = registration.status === "approved" && registration.notification_status === "failed";
+    const action = decision === "approve" ? (isRetry ? "招待メールを再送" : "申請を承認") : "申請を却下";
+    if (!window.confirm(`${registration.school_name} の申請を${action}しますか？`)) return;
+    setProcessingRegistrationId(registration.id);
+    setError("");
+    setNotice("");
+    try {
+      await request(
+        `/api/advisor/school-registrations/${registration.id}/${decision}`,
+        token,
+        { method: "POST", body: JSON.stringify({}) }
+      );
+      setNotice(decision === "approve" ? "申請を承認し、招待メールを送信しました。" : "申請を却下しました。");
+      await refresh();
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "申請を処理できませんでした。";
+      await refresh();
+      setError(message);
+    } finally {
+      setProcessingRegistrationId(null);
+    }
+  }
+
   return <section className="feature-page advisor-page">
     <div className="feature-heading"><span>ADVISOR ONLY · STAFF DESK</span><h2>顧問用ページ</h2><p>招待の発行と、安全確認の記録を管理します。</p></div>
     <div className="advisor-toolbar">
@@ -666,6 +712,30 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
     </div>
     {notice && <p className="inline-notice" role="status">{notice}</p>}
     {error && <p className="error" role="alert">{error}</p>}
+
+    <h3 className="subheading">学校登録申請 <span className="count-badge">{schoolRegistrations.filter((registration) => registration.status === "pending").length}</span></h3>
+    {schoolRegistrations.length ? <div className="report-list">{schoolRegistrations.map((registration) => {
+      const canApprove = registration.status === "pending"
+        || (registration.status === "approved" && registration.notification_status === "failed");
+      const status = registration.status === "pending"
+        ? "審査待ち"
+        : registration.status === "rejected" ? "却下" : "承認済み";
+      const notification = registration.notification_status === "sent"
+        ? "招待メール送信済み"
+        : registration.notification_status === "failed" ? "招待メール送信失敗"
+          : registration.notification_status === "pending" ? "招待メール送信中" : "";
+      return <article className="report-item" key={registration.id}>
+        <b>{registration.school_name} · {registration.club_name}</b>
+        <span>{registration.applicant_name}（{registration.applicant_role}）</span>
+        <span>申請者: {registration.applicant_email} · 顧問: {registration.advisor_email}</span>
+        {registration.activity_memo && <span>{registration.activity_memo}</span>}
+        <small>{new Date(registration.submitted_at).toLocaleString("ja-JP")} · {status}{notification ? ` · ${notification}` : ""}</small>
+        {canApprove && <button className="primary-button" type="button" disabled={processingRegistrationId !== null} onClick={() => void decideSchoolRegistration(registration, "approve")}>
+          {processingRegistrationId === registration.id ? "処理中…" : registration.status === "approved" ? "招待メールを再送" : "承認して招待メールを送信"}
+        </button>}
+        {registration.status === "pending" && <button className="danger-button" type="button" disabled={processingRegistrationId !== null} onClick={() => void decideSchoolRegistration(registration, "reject")}>却下</button>}
+      </article>;
+    })}</div> : <p className="empty-card">学校登録申請はありません。</p>}
 
     <h3 className="subheading">招待コードを発行</h3>
     <form className="advisor-invite-form pixel-frame" onSubmit={(event) => void createInvite(event)}>

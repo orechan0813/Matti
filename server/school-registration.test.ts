@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createSchoolRegistrationWebhookBody,
-  parseSchoolRegistration
+  parseSchoolRegistration,
+  schoolApprovalInviteExpiry
 } from "./school-registration.ts";
 import { schoolRegistrationHandler } from "../api/school-registration.ts";
 
@@ -12,6 +13,7 @@ const validApplication = {
   applicantName: "山田 花子",
   applicantRole: "顧問",
   email: "teacher@example.jp",
+  advisorEmail: "advisor@example.jp",
   activityMemo: "週2回活動しています。"
 };
 
@@ -22,6 +24,7 @@ test("school registration validates required fields and normalizes whitespace", 
   });
   assert.equal(parseSchoolRegistration({ ...validApplication, applicantRole: " " }), null);
   assert.equal(parseSchoolRegistration({ ...validApplication, email: "not-an-email" }), null);
+  assert.equal(parseSchoolRegistration({ ...validApplication, advisorEmail: "not-an-email" }), null);
 });
 
 test("school registration rejects oversized fields and invalid optional memo values", () => {
@@ -40,9 +43,16 @@ test("Discord notification formats every field and disables mentions", () => {
   assert.ok(application);
   const payload = createSchoolRegistrationWebhookBody(application);
   assert.deepEqual(payload.allowed_mentions, { parse: [] });
-  assert.equal(payload.embeds[0].fields.length, 6);
+  assert.equal(payload.embeds[0].fields.length, 7);
   assert.equal(payload.embeds[0].fields[0].value, "軽音\\_\\*部\\* @everyone");
-  assert.match(payload.embeds[0].fields[5].value, /次回ライブ予定/u);
+  assert.match(payload.embeds[0].fields[6].value, /次回ライブ予定/u);
+});
+
+test("school approval invitation expiry is exactly 30 minutes after issue time", () => {
+  assert.equal(
+    schoolApprovalInviteExpiry(new Date("2026-12-30T04:00:00.000Z")),
+    "2026-12-30T04:30:00.000Z"
+  );
 });
 
 class MockApiResponse {
@@ -88,7 +98,7 @@ test("Vercel API answers same-origin preflight and denies an untrusted origin", 
   assert.equal(deniedResponse.statusCode, 403);
 });
 
-test("Vercel API validates submissions and reports a missing webhook without accepting them", async () => {
+test("Vercel API persists valid submissions even when Discord notification is not configured", async () => {
   const previousWebhook = process.env.DISCORD_WEBHOOK_URL;
   delete process.env.DISCORD_WEBHOOK_URL;
   try {
@@ -101,41 +111,58 @@ test("Vercel API validates submissions and reports a missing webhook without acc
     assert.equal(invalidResponse.statusCode, 400);
 
     const validResponse = new MockApiResponse();
+    let persistedApplication: unknown;
     await schoolRegistrationHandler({
       method: "POST",
       headers: { host: "matti-silk.vercel.app", origin: "https://matti-silk.vercel.app" },
       body: validApplication
-    }, validResponse);
-    assert.equal(validResponse.statusCode, 503);
-    assert.deepEqual(validResponse.body, {
-      error: "申請窓口は現在準備中です。顧問の先生を通じて運営へご相談ください。"
+    }, validResponse, {
+      persist: async (application) => { persistedApplication = application; },
+      notifyDiscord: async () => { throw new Error("notification should not be called"); }
     });
+    assert.equal(validResponse.statusCode, 201);
+    assert.deepEqual(persistedApplication, { ...validApplication, schoolName: "桜高校" });
   } finally {
     if (previousWebhook === undefined) delete process.env.DISCORD_WEBHOOK_URL;
     else process.env.DISCORD_WEBHOOK_URL = previousWebhook;
   }
 });
 
-test("Vercel API returns success only after the Discord webhook accepts the application", async () => {
+test("Vercel API does not acknowledge a submission when persistence fails", async () => {
+  const response = new MockApiResponse();
+  await schoolRegistrationHandler({
+    method: "POST",
+    headers: { host: "matti-silk.vercel.app", origin: "https://matti-silk.vercel.app" },
+    body: validApplication
+  }, response, {
+    persist: async () => { throw new Error("database unavailable"); },
+    notifyDiscord: async () => { throw new Error("notification should not be called"); }
+  });
+  assert.equal(response.statusCode, 503);
+});
+
+test("Vercel API keeps a persisted application accepted when Discord delivery fails", async () => {
   const previousWebhook = process.env.DISCORD_WEBHOOK_URL;
-  const originalFetch = globalThis.fetch;
-  let webhookPayload: { embeds?: Array<{ fields?: Array<{ value: string }> }> } | undefined;
   process.env.DISCORD_WEBHOOK_URL = "https://discord.example/webhook";
-  globalThis.fetch = async (_input, init) => {
-    webhookPayload = JSON.parse(String(init?.body)) as typeof webhookPayload;
-    return new Response(null, { status: 204 });
-  };
   try {
     const response = new MockApiResponse();
+    let persisted = false;
+    let notifiedUrl = "";
     await schoolRegistrationHandler({
       method: "POST",
       headers: { host: "matti-silk.vercel.app", origin: "https://matti-silk.vercel.app" },
       body: validApplication
-    }, response);
+    }, response, {
+      persist: async () => { persisted = true; },
+      notifyDiscord: async (_application, webhookUrl) => {
+        notifiedUrl = webhookUrl;
+        return false;
+      }
+    });
+    assert.equal(persisted, true);
+    assert.equal(notifiedUrl, "https://discord.example/webhook");
     assert.equal(response.statusCode, 201);
-    assert.equal(webhookPayload?.embeds?.[0].fields?.length, 6);
   } finally {
-    globalThis.fetch = originalFetch;
     if (previousWebhook === undefined) delete process.env.DISCORD_WEBHOOK_URL;
     else process.env.DISCORD_WEBHOOK_URL = previousWebhook;
   }

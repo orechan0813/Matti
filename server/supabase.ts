@@ -51,6 +51,31 @@ export interface SafetyEventRow {
   created_at: string;
 }
 
+export interface SchoolRegistrationRow {
+  id: string;
+  school_name: string;
+  club_name: string;
+  applicant_name: string;
+  applicant_role: string;
+  applicant_email: string;
+  advisor_email: string;
+  activity_memo: string;
+  status: "pending" | "approved" | "rejected";
+  notification_status: "not_sent" | "pending" | "sent" | "failed";
+  submitted_at: string;
+  decided_at: string | null;
+  invite_code_id: string | null;
+}
+
+export interface SchoolApprovalEmailTargets {
+  registration_id: string;
+  school_name: string;
+  applicant_name: string;
+  applicant_email: string;
+  advisor_email: string;
+  invite_code_id: string;
+}
+
 const inviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
 
 let adminClient: SupabaseClient | undefined;
@@ -279,6 +304,97 @@ export async function getSupabaseSafetyEvents(): Promise<SafetyEventRow[]> {
     .limit(100);
   throwIfError(error, "safety event list");
   return (data || []) as SafetyEventRow[];
+}
+
+export async function persistSchoolRegistration(application: {
+  schoolName: string;
+  clubName: string;
+  applicantName: string;
+  applicantRole: string;
+  email: string;
+  advisorEmail: string;
+  activityMemo: string;
+}): Promise<string> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("matti_school_registrations")
+    .insert({
+      school_name: application.schoolName,
+      club_name: application.clubName,
+      applicant_name: application.applicantName,
+      applicant_role: application.applicantRole,
+      applicant_email: application.email,
+      advisor_email: application.advisorEmail,
+      activity_memo: application.activityMemo
+    })
+    .select("id")
+    .single();
+  throwIfError(error, "school registration insert");
+  if (!data) throw new Error("Supabase school registration insert failed: no registration ID was returned.");
+  return data.id;
+}
+
+export async function getSupabaseSchoolRegistrations(): Promise<SchoolRegistrationRow[]> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("matti_school_registrations")
+    .select("id,school_name,club_name,applicant_name,applicant_role,applicant_email,advisor_email,activity_memo,status,notification_status,submitted_at,decided_at,invite_code_id")
+    .order("submitted_at", { ascending: false })
+    .limit(100);
+  throwIfError(error, "school registration list");
+  return (data || []) as SchoolRegistrationRow[];
+}
+
+export async function approveSupabaseSchoolRegistration(input: {
+  registrationId: string;
+  inviteCodeHash: string;
+  passphraseHash: string;
+  maxUses: number;
+  expiresAt: string;
+  decidedBy: string;
+}): Promise<SchoolApprovalEmailTargets | null> {
+  const { data, error } = await getSupabaseAdmin().rpc("matti_approve_school_registration", {
+    p_registration_id: input.registrationId,
+    p_invite_code_hash: input.inviteCodeHash,
+    p_passphrase_hash: input.passphraseHash,
+    p_max_uses: input.maxUses,
+    p_expires_at: input.expiresAt,
+    p_decided_by: input.decidedBy
+  });
+  throwIfError(error, "school registration approval");
+  return (Array.isArray(data) ? data[0] : data) as SchoolApprovalEmailTargets | null;
+}
+
+export async function updateSchoolRegistrationNotificationStatus(
+  registrationId: string,
+  status: "sent" | "failed"
+): Promise<void> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("matti_school_registrations")
+    .update({ notification_status: status })
+    .eq("id", registrationId)
+    .eq("status", "approved")
+    .select("id")
+    .maybeSingle();
+  throwIfError(error, "school registration notification status update");
+  if (!data) throw new Error("Supabase school registration notification status update failed: registration not found.");
+}
+
+export async function rejectSupabaseSchoolRegistration(
+  registrationId: string,
+  decidedBy: string
+): Promise<boolean> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("matti_school_registrations")
+    .update({
+      status: "rejected",
+      decided_at: new Date().toISOString(),
+      decided_by: decidedBy
+    })
+    .eq("id", registrationId)
+    .eq("status", "pending")
+    .select("id")
+    .maybeSingle();
+  throwIfError(error, "school registration rejection");
+  return Boolean(data);
 }
 
 export async function recordSupabaseSafetyEvent(event: Omit<SafetyEventRow, "id" | "created_at">): Promise<void> {
