@@ -27,6 +27,7 @@ export interface PlayerAvatar {
   avatarColor: string;
   x: number;
   y: number;
+  sittingTableId?: string | null;
 }
 
 export interface CafeTable {

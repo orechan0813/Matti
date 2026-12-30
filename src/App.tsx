@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type PointerEvent } from "react";
 import { io, type Socket } from "socket.io-client";
 import type { BoardPost, CafeTable, ChatMessage, PlayerAvatar, Report, RoomState, User } from "./types";
+import { canvasToRoom, moveRoomPosition } from "./room-geometry";
+import { drawCafeRoom, isBoardHit } from "./room-art";
 
 type Screen = "cafe" | "board" | "cards" | "admin" | "advisor";
 type Position = { x: number; y: number };
@@ -151,6 +153,11 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
     socket.on("player:moved", (avatar: Pick<PlayerAvatar, "id" | "x" | "y">) => {
       if (active) setPlayers((current) => current[avatar.id]
         ? { ...current, [avatar.id]: { ...current[avatar.id], ...avatar } }
+        : current);
+    });
+    socket.on("player:sit", ({ id, tableId }: { id: string; tableId: string | null }) => {
+      if (active) setPlayers((current) => current[id]
+        ? { ...current, [id]: { ...current[id], sittingTableId: tableId } }
         : current);
     });
     socket.on("player:left", ({ id }: { id: string }) => {
@@ -374,8 +381,15 @@ function SchoolRegistrationDialog({ onClose }: { onClose: () => void }) {
   </dialog>;
 }
 
-function CafeCanvas({ position, tables, user, players, onTableClick }: {
-  position: Position; tables: CafeTable[]; user: User; players: PlayerAvatar[]; onTableClick: (table: CafeTable) => void;
+function CafeCanvas({ position, tables, boards, user, players, sittingTableId, onTableClick, onViewBoard }: {
+  position: Position;
+  tables: CafeTable[];
+  boards: BoardPost[];
+  user: User;
+  players: PlayerAvatar[];
+  sittingTableId: string | null;
+  onTableClick: (table: CafeTable) => void;
+  onViewBoard: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -383,91 +397,28 @@ function CafeCanvas({ position, tables, user, players, onTableClick }: {
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
     if (!canvas || !context) return;
-    const ctx = context;
-    const width = canvas.width;
-    const height = canvas.height;
-    ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = "#b98f68"; ctx.fillRect(0, 0, width, height);
-    ctx.fillStyle = "#d5b68b"; ctx.fillRect(22, 22, width - 44, height - 44);
-    ctx.fillStyle = "#c8a47a";
-    for (let x = 26; x < width - 26; x += 64) for (let y = 30; y < height - 24; y += 52) {
-      ctx.fillRect(x, y, 3, 3);
-    }
-    ctx.fillStyle = "#778f78"; ctx.fillRect(40, 42, 150, 70);
-    ctx.fillStyle = "#d3d5a5"; ctx.fillRect(47, 49, 136, 56);
-    ctx.fillStyle = "#93684c"; ctx.fillRect(207, 48, 12, 72);
-    ctx.fillRect(220, 48, 125, 10); ctx.fillRect(220, 80, 125, 10); ctx.fillRect(220, 112, 125, 10);
-    ctx.fillStyle = "#f4e3bf"; ctx.font = "bold 15px monospace"; ctx.fillText("CHIBA RECORDS", 54, 80);
-
-    tables.forEach((table) => {
-      const x = table.x * width / 100;
-      const y = table.y * height / 100;
-      ctx.fillStyle = "rgba(77, 54, 42, .25)"; ctx.fillRect(x - 64, y - 16, 128, 52);
-      ctx.fillStyle = "#8b553b"; ctx.fillRect(x - 61, y - 23, 122, 42);
-      ctx.fillStyle = "#c48a5c"; ctx.fillRect(x - 54, y - 17, 108, 30);
-      ctx.fillStyle = "#f6e5c4"; ctx.font = "12px monospace"; ctx.textAlign = "center"; ctx.fillText(table.name, x, y + 1);
-      ctx.fillStyle = "#654b3f";
-      for (let chair = 0; chair < 6; chair++) {
-        const angle = chair * Math.PI / 3;
-        const cx = x + Math.cos(angle) * 70;
-        const cy = y - 2 + Math.sin(angle) * 34;
-        ctx.fillRect(cx - 8, cy - 6, 16, 12);
-      }
-      if (table.currentTopic) {
-        ctx.fillStyle = "#f4edce"; ctx.fillRect(x - 73, y - 58, 146, 22);
-        ctx.strokeStyle = "#7a5942"; ctx.strokeRect(x - 73, y - 58, 146, 22);
-        ctx.fillStyle = "#493c32"; ctx.font = "bold 12px monospace"; ctx.fillText(table.currentTopic, x, y - 43);
-      }
-    });
-    ctx.textAlign = "left";
-    ctx.fillStyle = "#6b4c38"; ctx.fillRect(width - 173, 47, 130, 77);
-    ctx.fillStyle = "#efe0bd"; ctx.fillRect(width - 168, 52, 120, 67);
-    ctx.fillStyle = "#665340"; ctx.font = "bold 12px monospace"; ctx.fillText("対バン募集", width - 158, 76);
-    ctx.font = "10px monospace"; ctx.fillText("黒板コーナー →", width - 158, 98);
-
-    const drawAvatar = (avatar: Pick<PlayerAvatar, "nickname" | "avatarColor" | "x" | "y">) => {
-      const px = avatar.x * width / 100;
-      const py = avatar.y * height / 100;
-      ctx.fillStyle = "rgba(40, 48, 38, .2)"; ctx.fillRect(px - 11, py + 11, 23, 5);
-      ctx.fillStyle = "#f1c5a1"; ctx.fillRect(px - 8, py - 17, 16, 15);
-      ctx.fillStyle = avatar.avatarColor; ctx.fillRect(px - 10, py - 3, 20, 17);
-      ctx.fillStyle = "#30352c"; ctx.fillRect(px - 8, py + 14, 6, 8); ctx.fillRect(px + 2, py + 14, 6, 8);
-      ctx.fillStyle = "#fff7e2"; ctx.font = "11px monospace"; ctx.textAlign = "center"; ctx.fillText(avatar.nickname, px, py - 23);
-    };
-    players.forEach(drawAvatar);
-    drawAvatar({ nickname: user.nickname, avatarColor: user.avatarColor, ...position });
-    ctx.save();
-    ctx.globalAlpha = 0.075;
-    ctx.fillStyle = "#18271e";
-    ctx.font = "bold 12px monospace";
-    ctx.textAlign = "center";
-    for (let y = 170; y < height; y += 150) {
-      for (let x = 70; x < width; x += 310) {
-        ctx.save();
-        ctx.translate(x, y);
-        ctx.rotate(-Math.PI / 7);
-        ctx.fillText(`${user.schoolName} · ${user.id}`, 0, 0);
-        ctx.restore();
-      }
-    }
-    ctx.restore();
-    ctx.textAlign = "left";
-  }, [position, tables, user, players]);
+    drawCafeRoom(context, tables, boards, user, position, players, sittingTableId);
+  }, [position, tables, boards, user, players, sittingTableId]);
 
   function clickMap(event: MouseEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width * 100;
-    const y = (event.clientY - rect.top) / rect.height * 100;
+    const localPoint = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const boardPoint = { x: localPoint.x * 1000 / rect.width, y: localPoint.y * 620 / rect.height };
+    if (isBoardHit(boardPoint)) {
+      onViewBoard();
+      return;
+    }
+    const { x, y } = canvasToRoom(localPoint, rect.width, rect.height);
     const nearby = tables.find((table) => Math.hypot((table.x - x) * 1.1, table.y - y) < 10);
     if (nearby && Math.hypot((nearby.x - position.x) * 1.1, nearby.y - position.y) < 16) onTableClick(nearby);
   }
 
-  return <canvas ref={canvasRef} className="cafe-canvas" width={1000} height={620} onClick={clickMap} aria-label="千葉の間のカフェ空間" />;
+  return <canvas ref={canvasRef} className="cafe-canvas" width={1000} height={620} onClick={clickMap} aria-label="木の壁と床が見える千葉の間。掲示板を選ぶと内容を表示します。" />;
 }
 
-function ChatPanel({ table, messages, user, token, socket, onClose, refresh }: {
+function ChatPanel({ table, messages, user, token, socket, onClose, onSittingChange, refresh }: {
   table: CafeTable; messages: ChatMessage[]; user: User; token: string; socket: Socket | null;
-  onClose: () => void; refresh: () => void;
+  onClose: () => void; onSittingChange: (sitting: boolean) => void; refresh: () => void;
 }) {
   const [text, setText] = useState("");
   const [notice, setNotice] = useState("");
@@ -544,6 +495,7 @@ function ChatPanel({ table, messages, user, token, socket, onClose, refresh }: {
     <button className={`sit-button ${sitting ? "is-sitting" : ""}`} onClick={() => {
       const next = !sitting;
       setSitting(next);
+      onSittingChange(next);
       socket?.emit("table:sit", table.id, next);
     }}>{sitting ? "席を立つ" : "椅子に座る"}　{!sitting && "🪑"}</button>
     <div className="chat-messages" ref={listRef}>
@@ -996,6 +948,7 @@ function MattiApp() {
   const [screen, setScreen] = useState<Screen>(() => window.location.pathname.replace(/\/$/u, "") === "/advisor" ? "advisor" : "cafe");
   const [position, setPosition] = useState<Position>({ x: 48, y: 59 });
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [sittingTableId, setSittingTableId] = useState<string | null>(null);
   const [joystick, setJoystick] = useState<Direction>({ x: 0, y: 0 });
   const [walkTarget, setWalkTarget] = useState<Position | null>(null);
   const keys = useRef(new Set<string>());
@@ -1037,7 +990,11 @@ function MattiApp() {
         event.preventDefault(); keys.current.add(key);
         setWalkTarget(null);
         dismissedTable.current = selectedId;
-        if (selectedId) { setSelectedId(null); socket.current?.emit("table:leave"); }
+        if (selectedId) {
+          setSelectedId(null);
+          setSittingTableId(null);
+          socket.current?.emit("table:leave");
+        }
       }
     };
     const keyUp = (event: KeyboardEvent) => keys.current.delete(event.key.toLowerCase());
@@ -1071,10 +1028,9 @@ function MattiApp() {
         const dx = direction.x / magnitude;
         const dy = direction.y / magnitude;
         socket.current?.emit("player:move", { x: dx, y: dy });
-        setPosition((previous) => ({
-          x: Math.max(4, Math.min(96, previous.x + dx * 1.5)),
-          y: Math.max(10, Math.min(94, previous.y + dy * 1.5))
-        }));
+        const nextPosition = moveRoomPosition(position, { x: dx * 1.5, y: dy * 1.5 }, room?.tables);
+        if (nextPosition.x === position.x && nextPosition.y === position.y) setWalkTarget(null);
+        else setPosition(nextPosition);
       }
     }, 75);
     return () => window.clearInterval(timer);
@@ -1089,7 +1045,9 @@ function MattiApp() {
 
   function join(nextToken: string, nextUser: User) {
     localStorage.setItem("matti-session", nextToken);
-    setToken(nextToken); setUser(nextUser);
+    setToken(nextToken);
+    setUser(nextUser);
+    setSittingTableId(null);
   }
 
   function navigate(nextScreen: Screen) {
@@ -1107,7 +1065,7 @@ function MattiApp() {
     localStorage.removeItem("matti-session"); localStorage.removeItem("matti-user");
     setScreen("cafe");
     window.history.replaceState(null, "", "/");
-    setSelectedId(null); setRoom(null); setToken(null); setUser(null);
+    setSelectedId(null); setSittingTableId(null); setRoom(null); setToken(null); setUser(null);
   }
 
   function updateDirection(event: PointerEvent<HTMLButtonElement>) {
@@ -1118,6 +1076,7 @@ function MattiApp() {
     setJoystick({ x: Math.max(-1, Math.min(1, dx)), y: Math.max(-1, Math.min(1, dy)) });
     setWalkTarget(null);
     setSelectedId(null);
+    setSittingTableId(null);
     dismissedTable.current = selectedId;
     socket.current?.emit("table:leave");
   }
@@ -1128,6 +1087,7 @@ function MattiApp() {
 
   const isStaff = user.role === "moderator" || user.role === "admin";
   const currentTable = selectedTable;
+  const nearBoard = Math.hypot((position.x - 83) * 1.1, position.y - 14) < 12;
   return <main className="app-shell">
     <div className="watermark" aria-hidden="true">{Array.from({ length: 10 }, (_, index) => <span key={index}>{user.schoolName}　{user.id}</span>)}</div>
     <header className="topbar">
@@ -1148,7 +1108,7 @@ function MattiApp() {
       <div className="cafe-stage">
         <div className="room-caption"><span className="eyebrow">RETRO DOT CAFE</span><h1>千葉の間</h1><p>{room?.open ? "営業中 · 音楽好きとゆるくつながろう" : "ただいま閉店中 · 水曜・土曜 20:30〜21:30"}</p></div>
         {room?.closedByAdmin && <div className="closed-overlay">運営の判断で一時閉室しています</div>}
-        <CafeCanvas position={position} tables={room?.tables || []} user={user} players={Object.values(players).filter((player) => player.id !== user.id)} onTableClick={(table) => {
+        <CafeCanvas position={position} tables={room?.tables || []} boards={room?.boards || []} user={user} players={Object.values(players).filter((player) => player.id !== user.id)} sittingTableId={sittingTableId} onViewBoard={() => navigate("board")} onTableClick={(table) => {
           if (room?.open) setSelectedId(table.id);
         }} />
         {room?.open && <button
@@ -1165,18 +1125,15 @@ function MattiApp() {
           onPointerUp={stopMoving} onPointerCancel={stopMoving} onLostPointerCapture={stopMoving}
           aria-label="移動ジョイスティック"><span style={{ transform: `translate(${joystick.x * 20}px, ${joystick.y * 20}px)` }} /></button>}
         <div className="move-hint">WASD / 矢印キー で移動</div>
+        {nearBoard && room?.open && <button className="nearby-prompt board-prompt" onClick={() => navigate("board")}>掲示板を見る</button>}
         {currentTable && room?.open && <button className="nearby-prompt" onClick={() => setSelectedId(currentTable.id)}>💬 {currentTable.name}の会話に参加</button>}
         {currentTable && room?.open && <ChatPanel table={currentTable} messages={messages[currentTable.id] || []} user={user} token={token} socket={socket.current} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} onClose={() => {
           dismissedTable.current = currentTable.id;
-          setSelectedId(null); socket.current?.emit("table:leave");
-        }} />}
+          setSelectedId(null); setSittingTableId(null); socket.current?.emit("table:leave");
+        }} onSittingChange={(sitting) => setSittingTableId(sitting ? currentTable.id : null)} />}
       </div>
       <aside className="side-rail">
         <section className="rail-card welcome-rail"><span className="eyebrow">TODAY IN THE ROOM</span><h2>気軽に、音楽の話。</h2><p>話題カードやテーブルの投票から、ゆっくり始めてみよう。</p><div className="rail-divider" /><span className="schedule-label">OPENING HOURS</span><b>水・土　20:30 — 21:30</b><small>営業中はいつでも出入り自由</small></section>
-        <section className="rail-card topic-rail"><span className="eyebrow">TABLE TOPICS</span>{room?.tables.map((table) => <button key={table.id} className="topic-link" disabled={!room.open} onClick={() => {
-          setSelectedId(null);
-          setWalkTarget({ x: table.x - 5, y: table.y + 10 });
-        }}><span className="topic-bullet">✦</span><span>{table.currentTopic || table.poll.question}</span><small>{table.name}</small></button>)}</section>
         <section className="rail-card safety-rail"><span>🛟</span><p>個人情報やSNS IDは書き込まないでね。困ったら発言メニューから運営へ。</p></section>
       </aside>
     </div>}
