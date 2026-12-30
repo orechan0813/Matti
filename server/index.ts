@@ -3,10 +3,11 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { createServer } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
 import cors from "cors";
 import { Server } from "socket.io";
 import { makePatrolSummary, makeTopic } from "./ai.ts";
+import { joinHandler } from "./join-handler.ts";
+import { isWithinRoomHours } from "./room-hours.ts";
 import {
   activeBoards,
   addBoardPost,
@@ -30,7 +31,6 @@ import {
 import { approveSchoolRegistrationAndNotify, schoolSetupHandler } from "./school-setup.ts";
 import { canMuteTarget, isNearPoint, roomActionDenial } from "./policy.ts";
 import {
-  findInvitation,
   clearSupabaseDailyChatState,
   createPassphraseHash,
   deactivateSupabaseInvitation,
@@ -38,16 +38,13 @@ import {
   getSupabaseInvitations,
   getMutedUntil,
   getSupabaseProfile,
-  getSchoolPassphraseHash,
   getSupabaseMutedProfiles,
   getSupabaseProfiles,
   getSupabaseReports,
   getSupabaseSafetyEvents,
   getSupabaseSchoolRegistrations,
   getSupabaseTopics,
-  hashInviteCode,
   insertInvitation,
-  joinWithInvitation,
   persistReport,
   persistSchoolRegistration,
   recordSupabaseSafetyEvent,
@@ -55,8 +52,7 @@ import {
   revokeSupabaseSession,
   updateSupabaseMute,
   updateSupabaseTopic,
-  validateSupabaseSession,
-  verifyPassphrase
+  validateSupabaseSession
 } from "./supabase.ts";
 import type { Role, User } from "../src/types.ts";
 
@@ -103,17 +99,7 @@ interface AuthenticatedRequest extends Request {
 function isRoomOpen(): boolean {
   if (roomShutdown) return false;
   if (alwaysOpen) return true;
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Tokyo",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23"
-  }).formatToParts(new Date());
-  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-  const minute = Number(values.hour) * 60 + Number(values.minute);
-  return (values.weekday === "Wed" || values.weekday === "Sat")
-    && minute >= 20 * 60 + 30 && minute < 21 * 60 + 30;
+  return isWithinRoomHours();
 }
 
 function tokyoDateKey(): string {
@@ -337,107 +323,15 @@ function ejectUserFromTables(userId: string): void {
 
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
 
-app.post("/api/join", async (req, res) => {
-  if (!isRoomOpen()) {
-    res.status(403).json({ error: "お店は閉店中です。" });
-    return;
-  }
-  const {
-    inviteCode,
-    passphrase,
-    nickname,
-    part,
-    avatarColor,
-    bandName = "",
-    tagline = ""
-  } = req.body as Record<string, unknown>;
-
-  if (typeof inviteCode !== "string" || typeof passphrase !== "string" || typeof nickname !== "string"
-    || typeof part !== "string" || typeof avatarColor !== "string"
-    || (tagline !== undefined && typeof tagline !== "string")
-    || (bandName !== undefined && typeof bandName !== "string")) {
-    res.status(400).json({ error: "入力内容を確認してください。" });
-    return;
-  }
-  const cleanNickname = nickname.trim();
-  if (!/^[\p{L}\p{N}_ー-]{1,16}$/u.test(cleanNickname)) {
-    res.status(400).json({ error: "ニックネームは1〜16文字で入力してください。" });
-    return;
-  }
-  const cleanBandName = typeof bandName === "string" ? bandName.trim() : "";
-  const cleanTagline = typeof tagline === "string" ? tagline.trim() : "";
-  if (inviteCode.trim().length < 20 || inviteCode.trim().length > 128
-    || passphrase.length < 16 || passphrase.length > 256) {
-    res.status(400).json({ error: "招待コードまたは合言葉の形式を確認してください。" });
-    return;
-  }
-  if (cleanBandName.length > 40 || cleanTagline.length > 80) {
-    res.status(400).json({ error: "プロフィールの文字数を確認してください。" });
-    return;
-  }
-  if (!["Vo", "Gt", "Ba", "Dr", "Key", "Other"].includes(part)) {
-    res.status(400).json({ error: "担当パートを選択してください。" });
-    return;
-  }
-  if (!/^#[0-9a-f]{6}$/iu.test(avatarColor)) {
-    res.status(400).json({ error: "アバターの色を選択してください。" });
-    return;
-  }
-  let profileSafe: boolean;
-  try {
-    profileSafe = await isMessageSafe(`${cleanNickname} ${cleanBandName} ${cleanTagline}`);
-  } catch (error) {
-    console.error("Profile safety check failed", error);
-    res.status(503).json({ error: "安全確認を完了できませんでした。時間をおいて再度お試しください。" });
-    return;
-  }
-  if (!profileSafe) {
-    await recordFilterDetection("入室プロフィール", `${cleanNickname} ${cleanBandName} ${cleanTagline}`);
-    res.status(400).json({ error: "プロフィールに個人情報や使用できない表現は入力できません。" });
-    return;
-  }
-  try {
-    const invitation = await findInvitation(inviteCode.trim());
-    if (!invitation || !invitation.is_active
-      || Date.parse(invitation.expires_at) <= Date.now()
-      || invitation.used_count >= invitation.max_uses) {
-      res.status(403).json({ error: "招待コードが無効か、有効期限が切れています。" });
-      return;
-    }
-    const expectedPassphraseHash = invitation.school_registration_id
-      ? await getSchoolPassphraseHash(invitation.school_registration_id)
-      : invitation.passphrase_hash;
-    if (!expectedPassphraseHash || !verifyPassphrase(passphrase, expectedPassphraseHash)) {
-      res.status(403).json({ error: "部内合言葉が違うようです。確認してみてください。" });
-      return;
-    }
-    if (!isRoomOpen()) {
-      res.status(403).json({ error: "お店が閉店しました。" });
-      return;
-    }
-    const token = randomUUID() + randomUUID();
-    const joined = await joinWithInvitation({
-      codeHash: hashInviteCode(inviteCode.trim()),
-      passphraseHash: expectedPassphraseHash,
-      tokenHash: hash(token),
-      nickname: cleanNickname,
-      avatar: avatarColor,
-      part,
-      favoriteBand: cleanBandName,
-      bio: cleanTagline
-    });
-    if (!joined) {
-      res.status(403).json({ error: "招待コードが無効か、利用上限に達しました。" });
-      return;
-    }
-    users.set(joined.user.id, joined.user);
+app.post("/api/join", (req, res) => joinHandler(req, res, {
+  isRoomOpen,
+  isProfileSafe: isMessageSafe,
+  recordFilterDetection,
+  onJoined: (user) => {
+    users.set(user.id, user);
     broadcastState();
-    res.json({ token, user: joined.user });
-  } catch (error) {
-    console.error("Supabase join failed", error);
-    res.status(503).json({ error: "入室認証を完了できません。時間をおいて再度お試しください。" });
   }
-});
+}));
 
 app.post("/api/logout", requireUser, async (req: AuthenticatedRequest, res) => {
   try {
