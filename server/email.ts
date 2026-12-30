@@ -15,44 +15,42 @@ function getResendConfiguration(environment: NodeJS.ProcessEnv): ResendConfigura
 }
 
 export async function sendSchoolApprovalEmails(
-  application: SchoolApprovalEmailTargets,
-  inviteCode: string,
-  passphrase: string,
+  application: Pick<SchoolApprovalEmailTargets, "school_name" | "applicant_name" | "applicant_email" | "advisor_email">,
+  setupUrl: string,
   expiresAt: string,
   environment: NodeJS.ProcessEnv = process.env,
   send: typeof fetch = fetch
 ): Promise<void> {
   const { apiKey, from } = getResendConfiguration(environment);
-  const recipients = [...new Set([application.applicant_email, application.advisor_email])];
+  const recipients = [...new Map(
+    [application.applicant_email, application.advisor_email].map((email) => [email.toLowerCase(), email])
+  ).values()];
   const text = [
     `${application.school_name} の登録申請が承認されました。`,
     "",
     `申請者: ${application.applicant_name}`,
-    `招待コード: ${inviteCode}`,
-    `部内合言葉: ${passphrase}`,
     `有効期限: ${new Date(expiresAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}`,
     "",
-    "有効期限内にMattiへアクセスし、招待コードと部内合言葉を入力してください。"
+    "次の専用URLからプロフィールを登録してください。このURLは1回のみ使用できます。",
+    setupUrl
   ].join("\n");
 
-  for (const to of recipients) {
-    const response = await send("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        from,
-        to: [to],
-        subject: "【Matti】学校登録申請が承認されました",
-        text
-      }),
-      signal: AbortSignal.timeout(10_000)
-    });
-    if (!response.ok) {
-      throw new Error(`Resend approval email request failed with status ${response.status}.`);
-    }
+  const response = await send("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      from,
+      to: recipients,
+      subject: "【Matti】学校登録申請が承認されました",
+      text
+    }),
+    signal: AbortSignal.timeout(10_000)
+  });
+  if (!response.ok) {
+    throw new Error(`Resend approval email request failed with status ${response.status}.`);
   }
 }
 

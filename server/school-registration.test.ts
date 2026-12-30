@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  createSchoolRegistrationBotMessage,
   createSchoolRegistrationWebhookBody,
-  parseSchoolRegistration,
-  schoolApprovalInviteExpiry
+  forwardSchoolRegistration,
+  parseSchoolRegistration
 } from "./school-registration.ts";
+import { schoolSetupTokenExpiry } from "./school-setup.ts";
 import { schoolRegistrationHandler } from "./school-registration-handler.ts";
 
 const validApplication = {
@@ -46,12 +48,36 @@ test("Discord notification formats every field and disables mentions", () => {
   assert.equal(payload.embeds[0].fields.length, 7);
   assert.equal(payload.embeds[0].fields[0].value, "軽音\\_\\*部\\* @everyone");
   assert.match(payload.embeds[0].fields[6].value, /次回ライブ予定/u);
+  const botMessage = createSchoolRegistrationBotMessage(application, "12345678-1234-4234-8234-123456789012");
+  assert.equal(botMessage.components[0].components[0].custom_id, "school-approve:12345678-1234-4234-8234-123456789012");
+  const longMemo = createSchoolRegistrationWebhookBody({
+    ...application,
+    activityMemo: "*".repeat(1000)
+  }).embeds[0].fields[6].value;
+  assert.ok(Array.from(longMemo).length <= 1024);
 });
 
-test("school approval invitation expiry is exactly 30 minutes after issue time", () => {
+test("Discord Bot API posts a button with the saved registration ID", async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const sent = await forwardSchoolRegistration(
+    parseSchoolRegistration(validApplication)!,
+    "12345678-1234-4234-8234-123456789012",
+    { DISCORD_BOT_TOKEN: "bot-secret", DISCORD_CHANNEL_ID: "channel-id" },
+    async (input, init) => {
+      requests.push({ url: String(input), init });
+      return new Response(null, { status: 200 });
+    }
+  );
+  assert.equal(sent, true);
+  assert.equal(requests[0].url, "https://discord.com/api/v10/channels/channel-id/messages");
+  assert.equal(new Headers(requests[0].init?.headers).get("authorization"), "Bot bot-secret");
+  assert.match(String(requests[0].init?.body), /school-approve:12345678-1234-4234-8234-123456789012/u);
+});
+
+test("school setup token expiry is exactly 24 hours after issue time", () => {
   assert.equal(
-    schoolApprovalInviteExpiry(new Date("2026-12-30T04:00:00.000Z")),
-    "2026-12-30T04:30:00.000Z"
+    schoolSetupTokenExpiry(new Date("2026-12-30T04:00:00.000Z")),
+    "2026-12-31T04:00:00.000Z"
   );
 });
 
@@ -99,8 +125,10 @@ test("Vercel API answers same-origin preflight and denies an untrusted origin", 
 });
 
 test("Vercel API persists valid submissions even when Discord notification is not configured", async () => {
-  const previousWebhook = process.env.DISCORD_WEBHOOK_URL;
-  delete process.env.DISCORD_WEBHOOK_URL;
+  const previousToken = process.env.DISCORD_BOT_TOKEN;
+  const previousChannel = process.env.DISCORD_CHANNEL_ID;
+  delete process.env.DISCORD_BOT_TOKEN;
+  delete process.env.DISCORD_CHANNEL_ID;
   try {
     const invalidResponse = new MockApiResponse();
     await schoolRegistrationHandler({
@@ -117,14 +145,16 @@ test("Vercel API persists valid submissions even when Discord notification is no
       headers: { host: "matti-silk.vercel.app", origin: "https://matti-silk.vercel.app" },
       body: validApplication
     }, validResponse, {
-      persist: async (application) => { persistedApplication = application; },
+      persist: async (application) => { persistedApplication = application; return "registration-id"; },
       notifyDiscord: async () => { throw new Error("notification should not be called"); }
     });
     assert.equal(validResponse.statusCode, 201);
     assert.deepEqual(persistedApplication, { ...validApplication, schoolName: "桜高校" });
   } finally {
-    if (previousWebhook === undefined) delete process.env.DISCORD_WEBHOOK_URL;
-    else process.env.DISCORD_WEBHOOK_URL = previousWebhook;
+    if (previousToken === undefined) delete process.env.DISCORD_BOT_TOKEN;
+    else process.env.DISCORD_BOT_TOKEN = previousToken;
+    if (previousChannel === undefined) delete process.env.DISCORD_CHANNEL_ID;
+    else process.env.DISCORD_CHANNEL_ID = previousChannel;
   }
 });
 
@@ -142,28 +172,32 @@ test("Vercel API does not acknowledge a submission when persistence fails", asyn
 });
 
 test("Vercel API keeps a persisted application accepted when Discord delivery fails", async () => {
-  const previousWebhook = process.env.DISCORD_WEBHOOK_URL;
-  process.env.DISCORD_WEBHOOK_URL = "https://discord.example/webhook";
+  const previousToken = process.env.DISCORD_BOT_TOKEN;
+  const previousChannel = process.env.DISCORD_CHANNEL_ID;
+  process.env.DISCORD_BOT_TOKEN = "bot-token";
+  process.env.DISCORD_CHANNEL_ID = "channel-id";
   try {
     const response = new MockApiResponse();
     let persisted = false;
-    let notifiedUrl = "";
+    let notifiedRegistrationId = "";
     await schoolRegistrationHandler({
       method: "POST",
       headers: { host: "matti-silk.vercel.app", origin: "https://matti-silk.vercel.app" },
       body: validApplication
     }, response, {
-      persist: async () => { persisted = true; },
-      notifyDiscord: async (_application, webhookUrl) => {
-        notifiedUrl = webhookUrl;
+      persist: async () => { persisted = true; return "registration-id"; },
+      notifyDiscord: async (_application, registrationId) => {
+        notifiedRegistrationId = registrationId;
         return false;
       }
     });
     assert.equal(persisted, true);
-    assert.equal(notifiedUrl, "https://discord.example/webhook");
+    assert.equal(notifiedRegistrationId, "registration-id");
     assert.equal(response.statusCode, 201);
   } finally {
-    if (previousWebhook === undefined) delete process.env.DISCORD_WEBHOOK_URL;
-    else process.env.DISCORD_WEBHOOK_URL = previousWebhook;
+    if (previousToken === undefined) delete process.env.DISCORD_BOT_TOKEN;
+    else process.env.DISCORD_BOT_TOKEN = previousToken;
+    if (previousChannel === undefined) delete process.env.DISCORD_CHANNEL_ID;
+    else process.env.DISCORD_CHANNEL_ID = previousChannel;
   }
 });

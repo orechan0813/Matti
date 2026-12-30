@@ -46,6 +46,13 @@ function escapeDiscordMarkdown(value: string): string {
   return value.replace(/([\\_*~`|>])/gu, "\\$1");
 }
 
+function truncateDiscordField(value: string, maxLength: number): string {
+  const characters = Array.from(value);
+  return characters.length <= maxLength
+    ? value
+    : `${characters.slice(0, maxLength - 1).join("")}…`;
+}
+
 export function createSchoolRegistrationWebhookBody(application: SchoolRegistration) {
   return {
     allowed_mentions: { parse: [] as string[] },
@@ -59,7 +66,11 @@ export function createSchoolRegistrationWebhookBody(application: SchoolRegistrat
         { name: "役職", value: escapeDiscordMarkdown(application.applicantRole), inline: true },
         { name: "連絡用メール", value: escapeDiscordMarkdown(application.email), inline: true },
         { name: "顧問メール", value: escapeDiscordMarkdown(application.advisorEmail), inline: true },
-        { name: "活動状況・補足メモ", value: escapeDiscordMarkdown(application.activityMemo || "記載なし"), inline: false }
+        {
+          name: "活動状況・補足メモ",
+          value: truncateDiscordField(escapeDiscordMarkdown(application.activityMemo || "記載なし"), 1024),
+          inline: false
+        }
       ],
       footer: { text: "Matti 運営用・申請者情報を含みます" },
       timestamp: new Date().toISOString()
@@ -67,28 +78,45 @@ export function createSchoolRegistrationWebhookBody(application: SchoolRegistrat
   };
 }
 
+export function createSchoolRegistrationBotMessage(application: SchoolRegistration, registrationId: string) {
+  const body = createSchoolRegistrationWebhookBody(application);
+  return {
+    ...body,
+    components: [{
+      type: 1,
+      components: [{
+        type: 2,
+        style: 3,
+        label: "承認してURLを送る",
+        custom_id: `school-approve:${registrationId}`
+      }]
+    }]
+  };
+}
+
 export async function forwardSchoolRegistration(
   application: SchoolRegistration,
-  webhookUrl: string
+  registrationId: string,
+  environment: NodeJS.ProcessEnv = process.env,
+  send: typeof fetch = fetch
 ): Promise<boolean> {
+  const token = environment.DISCORD_BOT_TOKEN;
+  const channelId = environment.DISCORD_CHANNEL_ID;
+  if (!token || !channelId) return false;
   try {
-    const response = await fetch(webhookUrl, {
+    const response = await send(`https://discord.com/api/v10/channels/${channelId}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(createSchoolRegistrationWebhookBody(application)),
+      headers: {
+        Authorization: `Bot ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(createSchoolRegistrationBotMessage(application, registrationId)),
       signal: AbortSignal.timeout(10_000)
     });
     return response.ok;
   } catch {
     return false;
   }
-}
-
-export const SCHOOL_APPROVAL_INVITE_MAX_USES = 25;
-export const SCHOOL_APPROVAL_INVITE_TTL_MS = 30 * 60 * 1000;
-
-export function schoolApprovalInviteExpiry(now = new Date()): string {
-  return new Date(now.getTime() + SCHOOL_APPROVAL_INVITE_TTL_MS).toISOString();
 }
 
 interface ApiRequest {
@@ -105,8 +133,8 @@ interface ApiResponse {
 }
 
 export interface SchoolRegistrationHandlerDependencies {
-  persist: (application: SchoolRegistration) => Promise<unknown>;
-  notifyDiscord: (application: SchoolRegistration, webhookUrl: string) => Promise<boolean>;
+  persist: (application: SchoolRegistration) => Promise<string>;
+  notifyDiscord: (application: SchoolRegistration, registrationId: string) => Promise<boolean>;
 }
 
 const defaultDependencies: SchoolRegistrationHandlerDependencies = {
@@ -189,23 +217,24 @@ export async function schoolRegistrationHandler(
     return;
   }
   try {
-    await dependencies.persist(application);
+    const registrationId = await dependencies.persist(application);
+    const botToken = process.env.DISCORD_BOT_TOKEN;
+    const channelId = process.env.DISCORD_CHANNEL_ID;
+    if (botToken && channelId) {
+      try {
+        if (!await dependencies.notifyDiscord(application, registrationId)) {
+          console.error("Vercel school registration Discord notification failed.");
+        }
+      } catch (error) {
+        console.error("Vercel school registration Discord notification failed.", error);
+      }
+    } else {
+      console.warn("DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID are not configured; school registration was saved without Discord notification.");
+    }
   } catch (error) {
     console.error("Vercel school registration persistence failed.", error);
     response.status(503).json({ error: "申請を保存できませんでした。時間をおいて再度お試しください。" });
     return;
-  }
-  const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
-  if (webhookUrl) {
-    try {
-      if (!await dependencies.notifyDiscord(application, webhookUrl)) {
-        console.error("Vercel school registration Discord notification failed.");
-      }
-    } catch (error) {
-      console.error("Vercel school registration Discord notification failed.", error);
-    }
-  } else {
-    console.warn("DISCORD_WEBHOOK_URL is not configured; school registration was saved without Discord notification.");
   }
   response.status(201).json({ ok: true });
 }

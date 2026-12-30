@@ -166,7 +166,10 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
   return { room, setRoom, messages, players, socket: socketRef };
 }
 
-function JoinScreen({ onJoin }: { onJoin: (token: string, user: User) => void }) {
+function JoinScreen({ onJoin, setupToken }: {
+  onJoin: (token: string, user: User) => void;
+  setupToken?: string;
+}) {
   const [inviteCode, setInviteCode] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [nickname, setNickname] = useState("");
@@ -183,10 +186,17 @@ function JoinScreen({ onJoin }: { onJoin: (token: string, user: User) => void })
     setBusy(true);
     setError("");
     try {
-      const response = await fetch("/api/join", {
+      const response = await fetch(setupToken ? "/api/school-setup" : "/api/join", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ inviteCode, passphrase, nickname, part, bandName, tagline, avatarColor })
+        body: JSON.stringify({
+          ...(setupToken ? { setupToken } : { inviteCode, passphrase }),
+          nickname,
+          part,
+          bandName,
+          tagline,
+          avatarColor
+        })
       });
       const result = await response.json() as { token?: string; user?: User; error?: string };
       if (!response.ok || !result.token || !result.user) throw new Error(result.error || "入室できませんでした。");
@@ -219,13 +229,15 @@ function JoinScreen({ onJoin }: { onJoin: (token: string, user: User) => void })
       <div className="join-card-header">
         <div className="brand-mark" aria-hidden="true">M</div>
         <p className="eyebrow">AFTER-SCHOOL MUSIC TAVERN</p>
-        <h1 id="join-title">扉の向こうは、放課後。</h1>
-        <p className="muted">仲間の音が待つ、軽音部のオンライン酒場。</p>
-        <div className="window-caption"><span className="cursor-blink">▶</span> 招待された部員の入室受付中</div>
+        <h1 id="join-title">{setupToken ? "学校の部室へようこそ。" : "扉の向こうは、放課後。"}</h1>
+        <p className="muted">{setupToken ? "専用URLからプロフィールを登録してください。" : "仲間の音が待つ、軽音部のオンライン酒場。"}</p>
+        <div className="window-caption"><span className="cursor-blink">▶</span> {setupToken ? "学校登録のセットアップ" : "招待された部員の入室受付中"}</div>
       </div>
       <form onSubmit={submit}>
-        <label>招待コード<input required value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} autoComplete="off" placeholder="招待コードを入力" /></label>
-        <label>部内合言葉<input required type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="current-password" placeholder="合言葉を入力" /></label>
+        {!setupToken && <>
+          <label>招待コード<input required value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} autoComplete="off" placeholder="招待コードを入力" /></label>
+          <label>部内合言葉<input required type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="current-password" placeholder="合言葉を入力" /></label>
+        </>}
         <div className="form-grid">
           <label>ニックネーム<input required maxLength={16} value={nickname} onChange={(e) => setNickname(e.target.value)} autoComplete="nickname" placeholder="表示名" /></label>
           <label>担当パート<select value={part} onChange={(e) => setPart(e.target.value)}>
@@ -237,12 +249,12 @@ function JoinScreen({ onJoin }: { onJoin: (token: string, user: User) => void })
         <div className="color-row"><span>アバターカラー</span>{colors.map((color) => <button key={color} type="button" aria-label={`色 ${color}`} aria-pressed={avatarColor === color} className={`color-dot ${avatarColor === color ? "chosen" : ""}`} style={{ backgroundColor: color }} onClick={() => setAvatarColor(color)} />)}</div>
         {error && <p className="error" role="alert">{error}</p>}
         <button className="primary-button full-width join-button" disabled={busy}>
-          {busy ? <><span className="door-spinner" aria-hidden="true" />扉を開いています…</> : <><span className="cursor-blink" aria-hidden="true">▶</span> 部室に入る</>}
+          {busy ? <><span className="door-spinner" aria-hidden="true" />扉を開いています…</> : <><span className="cursor-blink" aria-hidden="true">▶</span> {setupToken ? "プロフィールを登録する" : "部室に入る"}</>}
         </button>
       </form>
-      <div className="school-application">
+      {!setupToken && <div className="school-application">
         <button type="button" onClick={() => setShowSchoolRegistration(true)}>新規学校登録申請を開く</button>
-      </div>
+      </div>}
       <p className="fine-print">本名やSNSアカウントなど、個人情報は入力しないでください。</p>
     </section>
     {showSchoolRegistration && <SchoolRegistrationDialog onClose={() => setShowSchoolRegistration(false)} />}
@@ -681,8 +693,7 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
   }
 
   async function decideSchoolRegistration(registration: AdvisorSchoolRegistration, decision: "approve" | "reject") {
-    const isRetry = registration.status === "approved" && registration.notification_status === "failed";
-    const action = decision === "approve" ? (isRetry ? "招待メールを再送" : "申請を承認") : "申請を却下";
+    const action = decision === "approve" ? "申請を承認" : "申請を却下";
     if (!window.confirm(`${registration.school_name} の申請を${action}しますか？`)) return;
     setProcessingRegistrationId(registration.id);
     setError("");
@@ -693,7 +704,7 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
         token,
         { method: "POST", body: JSON.stringify({}) }
       );
-      setNotice(decision === "approve" ? "申請を承認し、招待メールを送信しました。" : "申請を却下しました。");
+      setNotice(decision === "approve" ? "申請を承認し、登録用URLを送信しました。" : "申請を却下しました。");
       await refresh();
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "申請を処理できませんでした。";
@@ -715,15 +726,14 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
 
     <h3 className="subheading">学校登録申請 <span className="count-badge">{schoolRegistrations.filter((registration) => registration.status === "pending").length}</span></h3>
     {schoolRegistrations.length ? <div className="report-list">{schoolRegistrations.map((registration) => {
-      const canApprove = registration.status === "pending"
-        || (registration.status === "approved" && registration.notification_status === "failed");
+      const canApprove = registration.status === "pending";
       const status = registration.status === "pending"
         ? "審査待ち"
         : registration.status === "rejected" ? "却下" : "承認済み";
       const notification = registration.notification_status === "sent"
-        ? "招待メール送信済み"
-        : registration.notification_status === "failed" ? "招待メール送信失敗"
-          : registration.notification_status === "pending" ? "招待メール送信中" : "";
+        ? "登録用URL送信済み"
+        : registration.notification_status === "failed" ? "登録用URL送信失敗・再送不可"
+          : registration.notification_status === "pending" ? "登録用URL送信中" : "";
       return <article className="report-item" key={registration.id}>
         <b>{registration.school_name} · {registration.club_name}</b>
         <span>{registration.applicant_name}（{registration.applicant_role}）</span>
@@ -731,7 +741,7 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
         {registration.activity_memo && <span>{registration.activity_memo}</span>}
         <small>{new Date(registration.submitted_at).toLocaleString("ja-JP")} · {status}{notification ? ` · ${notification}` : ""}</small>
         {canApprove && <button className="primary-button" type="button" disabled={processingRegistrationId !== null} onClick={() => void decideSchoolRegistration(registration, "approve")}>
-          {processingRegistrationId === registration.id ? "処理中…" : registration.status === "approved" ? "招待メールを再送" : "承認して招待メールを送信"}
+          {processingRegistrationId === registration.id ? "処理中…" : "承認して登録用URLを送信"}
         </button>}
         {registration.status === "pending" && <button className="danger-button" type="button" disabled={processingRegistrationId !== null} onClick={() => void decideSchoolRegistration(registration, "reject")}>却下</button>}
       </article>;
@@ -788,6 +798,31 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
 }
 
 export default function App() {
+  if (window.location.pathname.replace(/\/$/u, "") === "/setup") {
+    return <SchoolSetupPage />;
+  }
+  return <MattiApp />;
+}
+
+function SchoolSetupPage() {
+  const [setupToken] = useState(() => new URLSearchParams(window.location.search).get("token"));
+  useEffect(() => {
+    if (setupToken) window.history.replaceState(null, "", "/setup");
+  }, [setupToken]);
+
+  if (!setupToken) {
+    return <main className="join-page"><section className="join-card pixel-frame">
+      <h1>専用URLを確認できません</h1>
+      <p className="error">メールに記載されたURLを開き直してください。</p>
+    </section></main>;
+  }
+  return <JoinScreen setupToken={setupToken} onJoin={(sessionToken) => {
+    localStorage.setItem("matti-session", sessionToken);
+    window.location.replace("/");
+  }} />;
+}
+
+function MattiApp() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem("matti-session"));
   const [user, setUser] = useState<User | null>(null);
   const [screen, setScreen] = useState<Screen>(() => window.location.pathname.replace(/\/$/u, "") === "/advisor" ? "advisor" : "cafe");

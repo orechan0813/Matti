@@ -56,6 +56,10 @@ function parseSchoolRegistration(input) {
 function escapeDiscordMarkdown(value) {
   return value.replace(/([\\_*~`|>])/gu, "\\$1");
 }
+function truncateDiscordField(value, maxLength) {
+  const characters = Array.from(value);
+  return characters.length <= maxLength ? value : `${characters.slice(0, maxLength - 1).join("")}\u2026`;
+}
 function createSchoolRegistrationWebhookBody(application) {
   return {
     allowed_mentions: { parse: [] },
@@ -69,30 +73,50 @@ function createSchoolRegistrationWebhookBody(application) {
         { name: "\u5F79\u8077", value: escapeDiscordMarkdown(application.applicantRole), inline: true },
         { name: "\u9023\u7D61\u7528\u30E1\u30FC\u30EB", value: escapeDiscordMarkdown(application.email), inline: true },
         { name: "\u9867\u554F\u30E1\u30FC\u30EB", value: escapeDiscordMarkdown(application.advisorEmail), inline: true },
-        { name: "\u6D3B\u52D5\u72B6\u6CC1\u30FB\u88DC\u8DB3\u30E1\u30E2", value: escapeDiscordMarkdown(application.activityMemo || "\u8A18\u8F09\u306A\u3057"), inline: false }
+        {
+          name: "\u6D3B\u52D5\u72B6\u6CC1\u30FB\u88DC\u8DB3\u30E1\u30E2",
+          value: truncateDiscordField(escapeDiscordMarkdown(application.activityMemo || "\u8A18\u8F09\u306A\u3057"), 1024),
+          inline: false
+        }
       ],
       footer: { text: "Matti \u904B\u55B6\u7528\u30FB\u7533\u8ACB\u8005\u60C5\u5831\u3092\u542B\u307F\u307E\u3059" },
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
     }]
   };
 }
-async function forwardSchoolRegistration(application, webhookUrl) {
+function createSchoolRegistrationBotMessage(application, registrationId) {
+  const body = createSchoolRegistrationWebhookBody(application);
+  return {
+    ...body,
+    components: [{
+      type: 1,
+      components: [{
+        type: 2,
+        style: 3,
+        label: "\u627F\u8A8D\u3057\u3066URL\u3092\u9001\u308B",
+        custom_id: `school-approve:${registrationId}`
+      }]
+    }]
+  };
+}
+async function forwardSchoolRegistration(application, registrationId, environment = process.env, send = fetch) {
+  const token = environment.DISCORD_BOT_TOKEN;
+  const channelId = environment.DISCORD_CHANNEL_ID;
+  if (!token || !channelId) return false;
   try {
-    const response = await fetch(webhookUrl, {
+    const response = await send(`https://discord.com/api/v10/channels/${channelId}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(createSchoolRegistrationWebhookBody(application)),
+      headers: {
+        Authorization: `Bot ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(createSchoolRegistrationBotMessage(application, registrationId)),
       signal: AbortSignal.timeout(1e4)
     });
     return response.ok;
   } catch {
     return false;
   }
-}
-var SCHOOL_APPROVAL_INVITE_MAX_USES = 25;
-var SCHOOL_APPROVAL_INVITE_TTL_MS = 30 * 60 * 1e3;
-function schoolApprovalInviteExpiry(now = /* @__PURE__ */ new Date()) {
-  return new Date(now.getTime() + SCHOOL_APPROVAL_INVITE_TTL_MS).toISOString();
 }
 var defaultDependencies = {
   persist: persistSchoolRegistration,
@@ -156,34 +180,33 @@ async function schoolRegistrationHandler(request, response, dependencies = defau
     return;
   }
   try {
-    await dependencies.persist(application);
+    const registrationId = await dependencies.persist(application);
+    const botToken = process.env.DISCORD_BOT_TOKEN;
+    const channelId = process.env.DISCORD_CHANNEL_ID;
+    if (botToken && channelId) {
+      try {
+        if (!await dependencies.notifyDiscord(application, registrationId)) {
+          console.error("Vercel school registration Discord notification failed.");
+        }
+      } catch (error) {
+        console.error("Vercel school registration Discord notification failed.", error);
+      }
+    } else {
+      console.warn("DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID are not configured; school registration was saved without Discord notification.");
+    }
   } catch (error) {
     console.error("Vercel school registration persistence failed.", error);
     response.status(503).json({ error: "\u7533\u8ACB\u3092\u4FDD\u5B58\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u6642\u9593\u3092\u304A\u3044\u3066\u518D\u5EA6\u304A\u8A66\u3057\u304F\u3060\u3055\u3044\u3002" });
     return;
   }
-  const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
-  if (webhookUrl) {
-    try {
-      if (!await dependencies.notifyDiscord(application, webhookUrl)) {
-        console.error("Vercel school registration Discord notification failed.");
-      }
-    } catch (error) {
-      console.error("Vercel school registration Discord notification failed.", error);
-    }
-  } else {
-    console.warn("DISCORD_WEBHOOK_URL is not configured; school registration was saved without Discord notification.");
-  }
   response.status(201).json({ ok: true });
 }
 var school_registration_handler_default = schoolRegistrationHandler;
 export {
-  SCHOOL_APPROVAL_INVITE_MAX_USES,
-  SCHOOL_APPROVAL_INVITE_TTL_MS,
+  createSchoolRegistrationBotMessage,
   createSchoolRegistrationWebhookBody,
   school_registration_handler_default as default,
   forwardSchoolRegistration,
   parseSchoolRegistration,
-  schoolApprovalInviteExpiry,
   schoolRegistrationHandler
 };

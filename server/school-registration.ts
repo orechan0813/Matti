@@ -1,9 +1,7 @@
 export {
   createSchoolRegistrationWebhookBody,
+  createSchoolRegistrationBotMessage,
   forwardSchoolRegistration,
-  parseSchoolRegistration,
-  SCHOOL_APPROVAL_INVITE_MAX_USES,
-  SCHOOL_APPROVAL_INVITE_TTL_MS,
-  schoolApprovalInviteExpiry
+  parseSchoolRegistration
 } from "./school-registration-handler.ts";
 export type { SchoolRegistration } from "./school-registration-handler.ts";

@@ -116,11 +116,23 @@ CREATE TABLE IF NOT EXISTS public.matti_school_registrations (
 CREATE INDEX IF NOT EXISTS matti_school_registrations_status_submitted_idx
   ON public.matti_school_registrations(status, submitted_at DESC);
 
-CREATE OR REPLACE FUNCTION public.matti_approve_school_registration(
+CREATE TABLE IF NOT EXISTS public.matti_school_setup_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  registration_id UUID NOT NULL
+    REFERENCES public.matti_school_registrations(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE
+    CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS matti_school_setup_tokens_registration_idx
+  ON public.matti_school_setup_tokens(registration_id);
+
+CREATE OR REPLACE FUNCTION public.matti_claim_school_registration(
   p_registration_id UUID,
-  p_invite_code_hash TEXT,
-  p_passphrase_hash TEXT,
-  p_max_uses INTEGER,
+  p_token_hash TEXT,
   p_expires_at TIMESTAMPTZ,
   p_decided_by TEXT
 )
@@ -129,8 +141,7 @@ RETURNS TABLE (
   school_name TEXT,
   applicant_name TEXT,
   applicant_email TEXT,
-  advisor_email TEXT,
-  invite_code_id UUID
+  advisor_email TEXT
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -138,59 +149,129 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   registration public.matti_school_registrations%ROWTYPE;
-  new_invite_id UUID;
 BEGIN
   SELECT * INTO registration
   FROM public.matti_school_registrations AS application
   WHERE application.id = p_registration_id
   FOR UPDATE;
 
-  IF NOT FOUND OR NOT (
-    registration.status = 'pending'
-    OR (registration.status = 'approved' AND registration.notification_status = 'failed')
-  ) THEN
+  IF NOT FOUND OR registration.status <> 'pending' THEN
     RETURN;
   END IF;
 
   IF p_expires_at <= statement_timestamp()
-    OR p_expires_at > statement_timestamp() + INTERVAL '30 minutes 5 seconds'
-    OR p_invite_code_hash !~ '^[0-9a-f]{64}$'
-    OR p_passphrase_hash !~ '^scrypt[$]16384[$]8[$]1[$][0-9a-f]{32}[$][0-9a-f]{128}$'
-    OR p_max_uses < 1 OR p_max_uses > 10000 THEN
-    RAISE EXCEPTION 'Invalid approval invitation parameters';
+    OR p_expires_at > statement_timestamp() + INTERVAL '24 hours 5 seconds'
+    OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'Invalid school setup token parameters';
   END IF;
 
-  IF registration.invite_code_id IS NOT NULL THEN
-    UPDATE public.matti_invite_codes
-    SET is_active = false
-    WHERE id = registration.invite_code_id;
-  END IF;
-
-  INSERT INTO public.matti_invite_codes (
-    code, label, passphrase_hash, school_name, role, max_uses, expires_at, is_active
+  INSERT INTO public.matti_school_setup_tokens (
+    registration_id, token_hash, expires_at
   ) VALUES (
-    p_invite_code_hash,
-    '学校登録承認: ' || registration.school_name,
-    p_passphrase_hash,
-    registration.school_name,
-    'member',
-    p_max_uses,
-    p_expires_at,
-    true
-  )
-  RETURNING id INTO new_invite_id;
+    registration.id, p_token_hash, p_expires_at
+  );
 
   UPDATE public.matti_school_registrations AS application
   SET status = 'approved',
       notification_status = 'pending',
       decided_at = statement_timestamp(),
       decided_by = p_decided_by,
-      invite_code_id = new_invite_id
+      invite_code_id = NULL
   WHERE application.id = p_registration_id;
 
   RETURN QUERY
   SELECT registration.id, registration.school_name, registration.applicant_name,
-         registration.applicant_email, registration.advisor_email, new_invite_id;
+         registration.applicant_email, registration.advisor_email;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.matti_complete_school_setup(
+  p_token_hash TEXT,
+  p_user_id UUID,
+  p_session_hash TEXT,
+  p_nickname TEXT,
+  p_avatar TEXT,
+  p_part TEXT,
+  p_favorite_band TEXT,
+  p_bio TEXT
+)
+RETURNS TABLE (
+  user_id UUID,
+  nickname TEXT,
+  avatar TEXT,
+  school_name TEXT,
+  part TEXT,
+  favorite_band TEXT,
+  bio TEXT,
+  role TEXT,
+  fiscal_year INTEGER,
+  muted_until TIMESTAMPTZ,
+  invite_code_id UUID,
+  expires_at TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  registration_id UUID;
+  registration_school_name TEXT;
+  session_expiry TIMESTAMPTZ;
+BEGIN
+  IF p_token_hash !~ '^[0-9a-f]{64}$'
+    OR p_session_hash !~ '^[0-9a-f]{64}$' THEN
+    RETURN;
+  END IF;
+
+  UPDATE public.matti_school_setup_tokens AS setup_token
+  SET used_at = statement_timestamp()
+  WHERE setup_token.token_hash = p_token_hash
+    AND setup_token.used_at IS NULL
+    AND setup_token.expires_at > statement_timestamp()
+  RETURNING setup_token.registration_id INTO registration_id;
+
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+
+  SELECT application.school_name
+  INTO registration_school_name
+  FROM public.matti_school_registrations AS application
+  WHERE application.id = registration_id
+    AND application.status = 'approved';
+
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+
+  session_expiry := statement_timestamp() + INTERVAL '7 days';
+
+  INSERT INTO public.matti_profiles (
+    user_id, nickname, avatar, school_name, part, favorite_band, bio,
+    auth_provider, updated_at, role, fiscal_year, muted_until, invite_code_id
+  ) VALUES (
+    p_user_id::TEXT, p_nickname, p_avatar, registration_school_name, p_part,
+    p_favorite_band, p_bio, 'invite', statement_timestamp(),
+    'member',
+    EXTRACT(YEAR FROM timezone('Asia/Tokyo', statement_timestamp()))::INTEGER
+      - CASE
+          WHEN EXTRACT(MONTH FROM timezone('Asia/Tokyo', statement_timestamp())) < 4 THEN 1
+          ELSE 0
+        END,
+    NULL, NULL
+  );
+
+  INSERT INTO public.matti_sessions(token_hash, user_id, invite_code_id, expires_at)
+  VALUES (p_session_hash, p_user_id::TEXT, NULL, session_expiry);
+
+  RETURN QUERY
+  SELECT profile.user_id::UUID, profile.nickname::TEXT, profile.avatar::TEXT,
+         profile.school_name::TEXT, profile.part::TEXT,
+         profile.favorite_band::TEXT, profile.bio::TEXT, profile.role::TEXT,
+         profile.fiscal_year, profile.muted_until, profile.invite_code_id,
+         session_expiry
+  FROM public.matti_profiles AS profile
+  WHERE profile.user_id = p_user_id::TEXT;
 END;
 $$;
 
@@ -300,10 +381,11 @@ AS $$
          session_row.expires_at
   FROM public.matti_sessions AS session_row
   JOIN public.matti_profiles AS profile ON profile.user_id = session_row.user_id
-  JOIN public.matti_invite_codes AS invite ON invite.id = session_row.invite_code_id
+  LEFT JOIN public.matti_invite_codes AS invite ON invite.id = session_row.invite_code_id
   WHERE session_row.token_hash = p_token_hash
     AND session_row.revoked_at IS NULL
     AND session_row.expires_at > statement_timestamp()
+    AND (session_row.invite_code_id IS NULL OR invite.id IS NOT NULL)
     AND profile.fiscal_year =
       EXTRACT(YEAR FROM timezone('Asia/Tokyo', statement_timestamp()))::INTEGER
       - CASE
@@ -342,7 +424,8 @@ DECLARE
     'matti_sessions',
     'matti_reports',
     'matti_safety_events',
-    'matti_school_registrations'
+    'matti_school_registrations',
+    'matti_school_setup_tokens'
   ];
 BEGIN
   FOR existing_policy IN
@@ -375,16 +458,22 @@ REVOKE ALL ON FUNCTION public.matti_join_with_invite(
 ) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.matti_validate_session(TEXT)
   FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.matti_approve_school_registration(
-  UUID, TEXT, TEXT, INTEGER, TIMESTAMPTZ, TEXT
+REVOKE ALL ON FUNCTION public.matti_claim_school_registration(
+  UUID, TEXT, TIMESTAMPTZ, TEXT
+) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.matti_complete_school_setup(
+  TEXT, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
 ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.matti_join_with_invite(
   TEXT, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
 ) TO service_role;
 GRANT EXECUTE ON FUNCTION public.matti_validate_session(TEXT)
   TO service_role;
-GRANT EXECUTE ON FUNCTION public.matti_approve_school_registration(
-  UUID, TEXT, TEXT, INTEGER, TIMESTAMPTZ, TEXT
+GRANT EXECUTE ON FUNCTION public.matti_claim_school_registration(
+  UUID, TEXT, TIMESTAMPTZ, TEXT
+) TO service_role;
+GRANT EXECUTE ON FUNCTION public.matti_complete_school_setup(
+  TEXT, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
 ) TO service_role;
 REVOKE ALL ON FUNCTION public.matti_clear_daily_chat_state()
   FROM PUBLIC, anon, authenticated;
@@ -393,5 +482,9 @@ GRANT EXECUTE ON FUNCTION public.matti_clear_daily_chat_state()
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   REVOKE ALL ON TABLES FROM anon, authenticated;
+
+DROP FUNCTION IF EXISTS public.matti_approve_school_registration(
+  UUID, TEXT, TEXT, INTEGER, TIMESTAMPTZ, TEXT
+);
 
 COMMIT;

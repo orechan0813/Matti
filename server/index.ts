@@ -25,15 +25,12 @@ import {
 import { isMessageSafe, redactSafetyExcerpt, safetySummaryPrompt } from "./safety.ts";
 import {
   forwardSchoolRegistration,
-  parseSchoolRegistration,
-  SCHOOL_APPROVAL_INVITE_MAX_USES,
-  schoolApprovalInviteExpiry
+  parseSchoolRegistration
 } from "./school-registration.ts";
-import { isSchoolApprovalEmailConfigured, sendSchoolApprovalEmails } from "./email.ts";
+import { approveSchoolRegistrationAndNotify, schoolSetupHandler } from "./school-setup.ts";
 import { canMuteTarget, isNearPoint, roomActionDenial } from "./policy.ts";
 import {
   findInvitation,
-  approveSupabaseSchoolRegistration,
   clearSupabaseDailyChatState,
   createPassphraseHash,
   deactivateSupabaseInvitation,
@@ -56,7 +53,6 @@ import {
   rejectSupabaseSchoolRegistration,
   revokeSupabaseSession,
   updateSupabaseMute,
-  updateSchoolRegistrationNotificationStatus,
   updateSupabaseTopic,
   validateSupabaseSession,
   verifyPassphrase
@@ -270,14 +266,6 @@ async function recordFilterDetection(source: string, message: string): Promise<v
   if (!await sendWebhook(`Matti 安全フィルター: ${source} の投稿を遮断しました。\n抜粋: ${excerpt}`)) {
     console.warn("Operations webhook is not configured; a filtered message excerpt was not notified.");
   }
-}
-
-async function sendSchoolRegistrationWebhook(application: ReturnType<typeof parseSchoolRegistration>): Promise<boolean> {
-  const url = process.env.DISCORD_WEBHOOK_URL;
-  if (!url || !application) return false;
-  const sent = await forwardSchoolRegistration(application, url);
-  if (!sent) console.error("School registration Discord webhook request failed.");
-  return sent;
 }
 
 function serializeTables(userId: string) {
@@ -521,53 +509,17 @@ app.post("/api/advisor/school-registrations/:registrationId/approve", requireUse
     res.status(400).json({ error: "申請IDを確認してください。" });
     return;
   }
-  if (!isSchoolApprovalEmailConfigured()) {
-    res.status(503).json({ error: "承認メールを送信するResend環境変数が設定されていません。" });
-    return;
-  }
-
-  const inviteCode = generateInviteCode();
-  const passphrase = generateInviteCode();
-  const expiresAt = schoolApprovalInviteExpiry();
-  let approved: Awaited<ReturnType<typeof approveSupabaseSchoolRegistration>>;
   try {
-    approved = await approveSupabaseSchoolRegistration({
-      registrationId,
-      inviteCodeHash: hashInviteCode(inviteCode),
-      passphraseHash: createPassphraseHash(passphrase),
-      maxUses: SCHOOL_APPROVAL_INVITE_MAX_USES,
-      expiresAt,
-      decidedBy: req.user!.id
-    });
-  } catch (error) {
-    console.error("Advisor school registration approval failed", error);
-    res.status(503).json({ error: "学校登録申請を承認できませんでした。" });
-    return;
-  }
-  if (!approved) {
-    res.status(409).json({ error: "申請は未対応ではないか、すでに処理されています。" });
-    return;
-  }
-
-  try {
-    await sendSchoolApprovalEmails(approved, inviteCode, passphrase, expiresAt);
-    await updateSchoolRegistrationNotificationStatus(registrationId, "sent");
-    res.status(200).json({ ok: true, expiresAt });
+    const approved = await approveSchoolRegistrationAndNotify(registrationId, req.user!.id);
+    if (!approved) {
+      res.status(409).json({ error: "申請は未対応ではないか、すでに処理されています。" });
+      return;
+    }
+    res.status(200).json({ ok: true, expiresAt: approved.expiresAt });
   } catch (error) {
     console.error("School registration approval email failed", error);
-    try {
-      await updateSchoolRegistrationNotificationStatus(registrationId, "failed");
-    } catch (statusError) {
-      console.error("Could not save school registration email failure", statusError);
-    }
-    try {
-      await deactivateSupabaseInvitation(approved.invite_code_id);
-    } catch (deactivationError) {
-      console.error("Could not deactivate undelivered school invite", deactivationError);
-    }
     res.status(503).json({
-      error: "承認は保存されましたが、招待メールを送信できませんでした。再送操作を行ってください。",
-      approved: true
+      error: "申請を処理できませんでした。メール送信失敗後の再送はできないため、運営へお問い合わせください。"
     });
   }
 });
@@ -866,19 +818,24 @@ app.post("/api/school-registration", async (req, res) => {
     res.status(400).json({ error: "入力内容を確認してください。必須項目・文字数・メールアドレスをご確認ください。" });
     return;
   }
+  let registrationId: string;
   try {
-    await persistSchoolRegistration(application);
+    registrationId = await persistSchoolRegistration(application);
   } catch (error) {
     console.error("School registration persistence failed", error);
     res.status(503).json({ error: "申請を保存できませんでした。時間をおいて再度お試しください。" });
     return;
   }
-  if (!process.env.DISCORD_WEBHOOK_URL) {
-    console.warn("DISCORD_WEBHOOK_URL is not configured; school registration was saved without Discord notification.");
-  } else if (!await sendSchoolRegistrationWebhook(application)) {
+  if (!process.env.DISCORD_BOT_TOKEN || !process.env.DISCORD_CHANNEL_ID) {
+    console.warn("DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID are not configured; school registration was saved without Discord notification.");
+  } else if (!await forwardSchoolRegistration(application, registrationId)) {
     console.error("School registration saved but Discord notification failed.");
   }
   res.status(201).json({ ok: true });
+});
+
+app.post("/api/school-setup", (req, res) => {
+  void schoolSetupHandler(req, res);
 });
 
 app.post("/api/admin/shutdown", requireUser, (req: AuthenticatedRequest, res) => {
