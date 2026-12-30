@@ -1,16 +1,23 @@
-import { randomBytes } from "node:crypto";
-import { isMessageSafe, redactSafetyExcerpt } from "./safety.ts";
-import { sendSchoolApprovalEmails, isSchoolApprovalEmailConfigured } from "./email.ts";
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  sendSchoolApprovalEmails,
+  sendSchoolManagementEmail,
+  isSchoolApprovalEmailConfigured
+} from "./email.ts";
 import {
   claimSupabaseSchoolRegistration,
   completeSchoolSetup,
+  createPassphraseHash,
+  generateInviteCode,
   hashInviteCode,
-  recordSupabaseSafetyEvent,
+  manageSchool,
+  requestSchoolManagement,
   updateSchoolRegistrationNotificationStatus
 } from "./supabase.ts";
-import type { SchoolApprovalEmailTargets, SchoolSetupProfile } from "./supabase.ts";
+import type { SchoolApprovalEmailTargets, SchoolManagementEmailTargets } from "./supabase.ts";
 
 export const SCHOOL_SETUP_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+export const SCHOOL_MANAGEMENT_TOKEN_TTL_MS = 20 * 60 * 1000;
 
 export function schoolSetupTokenExpiry(now = new Date()): string {
   return new Date(now.getTime() + SCHOOL_SETUP_TOKEN_TTL_MS).toISOString();
@@ -22,6 +29,7 @@ export interface SchoolSetupApprovalDependencies {
     setupTokenHash: string;
     expiresAt: string;
     decidedBy: string | null;
+    setupTokenId: string;
   }) => Promise<SchoolApprovalEmailTargets | null>;
   sendEmail: (
     application: SchoolApprovalEmailTargets,
@@ -41,7 +49,12 @@ const defaultApprovalDependencies: SchoolSetupApprovalDependencies = {
   now: () => new Date()
 };
 
-function schoolSetupUrl(token: string, environment: NodeJS.ProcessEnv): string {
+function schoolSetupUrl(
+  token: string,
+  challengeId: string,
+  mode: "initialize" | "manage",
+  environment: NodeJS.ProcessEnv
+): string {
   const configuredUrl = environment.MATTI_APP_URL;
   if (!configuredUrl) throw new Error("MATTI_APP_URL must be configured to send school setup emails.");
   const appUrl = new URL(configuredUrl);
@@ -51,13 +64,15 @@ function schoolSetupUrl(token: string, environment: NodeJS.ProcessEnv): string {
   }
   const setupUrl = new URL("/setup", appUrl);
   setupUrl.searchParams.set("token", token);
+  setupUrl.searchParams.set("challenge", challengeId);
+  if (mode === "manage") setupUrl.searchParams.set("manage", "1");
   return setupUrl.toString();
 }
 
 export function isSchoolSetupEmailConfigured(environment: NodeJS.ProcessEnv = process.env): boolean {
   if (!isSchoolApprovalEmailConfigured(environment)) return false;
   try {
-    schoolSetupUrl("configuration-check", environment);
+    schoolSetupUrl("configuration-check", randomUUID(), "initialize", environment);
     return true;
   } catch {
     return false;
@@ -73,13 +88,15 @@ export async function approveSchoolRegistrationAndNotify(
     throw new Error("Resend and MATTI_APP_URL must be configured to send school setup emails.");
   }
   const setupToken = randomBytes(32).toString("base64url");
+  const setupTokenId = randomUUID();
   const expiresAt = schoolSetupTokenExpiry(dependencies.now());
-  const setupUrl = schoolSetupUrl(setupToken, dependencies.environment);
+  const setupUrl = schoolSetupUrl(setupToken, setupTokenId, "initialize", dependencies.environment);
   const approved = await dependencies.claim({
     registrationId,
     setupTokenHash: hashInviteCode(setupToken),
     expiresAt,
-    decidedBy
+    decidedBy,
+    setupTokenId
   });
   if (!approved) return null;
 
@@ -110,22 +127,49 @@ interface ApiResponse {
 }
 
 export interface SchoolSetupHandlerDependencies {
-  complete: (input: SchoolSetupProfile & {
+  initialize: (input: {
+    challengeId: string | null;
     setupTokenHash: string;
-    sessionTokenHash: string;
-  }) => Promise<{ user: import("../src/types.ts").User; expiresAt: string } | null>;
-  isProfileSafe: (profile: SchoolSetupProfile) => Promise<boolean>;
-  recordUnsafeProfile: (profile: SchoolSetupProfile) => Promise<void>;
+    passphraseHash: string;
+    inviteCodeHash: string;
+    label: string;
+    maxUses: number;
+    expiresAt: string;
+  }) => Promise<{ registrationId: string; schoolName: string; inviteId: string } | null>;
+  requestManagement: (input: {
+    schoolName: string;
+    email: string;
+    challengeId: string;
+    tokenHash: string;
+    expiresAt: string;
+  }) => Promise<SchoolManagementEmailTargets | null>;
+  manage: (input: {
+    challengeId: string;
+    tokenHash: string;
+    action: "rotate" | "change_passphrase";
+    passphraseHash: string | null;
+    inviteCodeHash: string | null;
+    label: string;
+    maxUses: number;
+    expiresAt: string;
+  }) => Promise<{ status: "ok" | "invalid" | "limit"; inviteId: string | null }>;
+  sendManagementEmail: (
+    application: SchoolManagementEmailTargets,
+    setupUrl: string,
+    expiresAt: string
+  ) => Promise<void>;
+  environment: NodeJS.ProcessEnv;
+  now: () => Date;
 }
 
 const defaultSetupDependencies: SchoolSetupHandlerDependencies = {
-  complete: completeSchoolSetup,
-  isProfileSafe: (profile) => isMessageSafe(`${profile.nickname} ${profile.favoriteBand} ${profile.bio}`),
-  recordUnsafeProfile: async (profile) => recordSupabaseSafetyEvent({
-    event_type: "filter_block",
-    table_id: "学校登録セットアップ",
-    excerpt: redactSafetyExcerpt(`${profile.nickname} ${profile.favoriteBand} ${profile.bio}`)
-  })
+  initialize: completeSchoolSetup,
+  requestManagement: requestSchoolManagement,
+  manage: manageSchool,
+  sendManagementEmail: (application, setupUrl, expiresAt) =>
+    sendSchoolManagementEmail(application, setupUrl, expiresAt),
+  environment: process.env,
+  now: () => new Date()
 };
 
 function firstHeader(value: string | string[] | undefined): string | undefined {
@@ -150,23 +194,39 @@ function isTrustedOrigin(request: ApiRequest, origin: string): boolean {
   }
 }
 
-function parseSchoolSetupProfile(body: unknown): (SchoolSetupProfile & { setupToken: string }) | null {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const data = body as Record<string, unknown>;
-  const setupToken = data.setupToken;
-  const nickname = typeof data.nickname === "string" ? data.nickname.trim() : "";
-  const avatar = data.avatarColor;
-  const part = data.part;
-  const favoriteBand = typeof data.bandName === "string" ? data.bandName.trim() : "";
-  const bio = typeof data.tagline === "string" ? data.tagline.trim() : "";
-  if (typeof setupToken !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(setupToken)
-    || !/^[\p{L}\p{N}_ー-]{1,16}$/u.test(nickname)
-    || typeof avatar !== "string" || !/^#[0-9a-f]{6}$/iu.test(avatar)
-    || typeof part !== "string" || !["Vo", "Gt", "Ba", "Dr", "Key", "Other"].includes(part)
-    || favoriteBand.length > 40 || bio.length > 80) {
-    return null;
+function parseBody(body: unknown): Record<string, unknown> | null {
+  if (typeof body === "string") {
+    try {
+      body = JSON.parse(body) as unknown;
+    } catch {
+      return null;
+    }
   }
-  return { setupToken, nickname, avatar, part, favoriteBand, bio };
+  return body && typeof body === "object" && !Array.isArray(body)
+    ? body as Record<string, unknown>
+    : null;
+}
+
+function cleanPassphrase(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length >= 16
+    && value.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(value)
+    ? value
+    : null;
+}
+
+function getInviteOptions(data: Record<string, unknown>, now: Date) {
+  const maxUses = data.maxUses;
+  const expiresInDays = data.expiresInDays;
+  const label = typeof data.label === "string" ? data.label.trim() : "学校招待";
+  if (typeof maxUses !== "number" || !Number.isInteger(maxUses) || maxUses < 1 || maxUses > 10_000
+    || typeof expiresInDays !== "number" || !Number.isInteger(expiresInDays)
+    || expiresInDays < 1 || expiresInDays > 365 || !label || label.length > 80
+    || /[\u0000-\u001f\u007f]/u.test(label)) return null;
+  return {
+    label,
+    maxUses,
+    expiresAt: new Date(now.getTime() + expiresInDays * 24 * 60 * 60 * 1000).toISOString()
+  };
 }
 
 export async function schoolSetupHandler(
@@ -174,6 +234,8 @@ export async function schoolSetupHandler(
   response: ApiResponse,
   dependencies: SchoolSetupHandlerDependencies = defaultSetupDependencies
 ): Promise<void> {
+  response.setHeader("Cache-Control", "no-store");
+  response.setHeader("Referrer-Policy", "no-referrer");
   const origin = firstHeader(request.headers.origin);
   if (origin && !isTrustedOrigin(request, origin)) {
     response.status(403).json({ error: "この接続元からは登録できません。" });
@@ -184,44 +246,142 @@ export async function schoolSetupHandler(
     response.status(405).json({ error: "POSTで送信してください。" });
     return;
   }
-  const profile = parseSchoolSetupProfile(request.body);
-  if (!profile) {
-    response.status(400).json({ error: "入力内容または専用URLを確認してください。" });
+  const data = parseBody(request.body);
+  if (!data) {
+    response.status(400).json({ error: "入力内容を確認してください。" });
     return;
   }
 
-  const { setupToken, ...memberProfile } = profile;
-  try {
-    if (!await dependencies.isProfileSafe(memberProfile)) {
-      try {
-        await dependencies.recordUnsafeProfile(memberProfile);
-      } catch (error) {
-        console.error("School setup safety event could not be persisted", error);
-      }
-      response.status(400).json({ error: "プロフィールに個人情報や使用できない表現は入力できません。" });
+  const operation = data.operation;
+  if (operation === "request") {
+    const schoolName = typeof data.schoolName === "string" ? data.schoolName.trim() : "";
+    const email = typeof data.email === "string" ? data.email.trim() : "";
+    if (!schoolName || schoolName.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)
+      || email.length > 254) {
+      response.status(400).json({ error: "学校名と登録メールアドレスを確認してください。" });
       return;
     }
-  } catch (error) {
-    console.error("School setup profile safety check failed", error);
-    response.status(503).json({ error: "安全確認を完了できませんでした。時間をおいて再度お試しください。" });
+    const token = randomBytes(32).toString("base64url");
+    const challengeId = randomUUID();
+    const expiresAt = new Date(dependencies.now().getTime() + SCHOOL_MANAGEMENT_TOKEN_TTL_MS).toISOString();
+    try {
+      const application = await dependencies.requestManagement({
+        schoolName,
+        email,
+        challengeId,
+        tokenHash: hashInviteCode(token),
+        expiresAt
+      });
+      if (application && isSchoolSetupEmailConfigured(dependencies.environment)) {
+        const setupUrl = schoolSetupUrl(token, challengeId, "manage", dependencies.environment);
+        try {
+          await dependencies.sendManagementEmail(application, setupUrl, expiresAt);
+        } catch (error) {
+          console.error("School management email delivery failed", error);
+        }
+      }
+      response.status(202).json({ ok: true, message: "登録情報が一致する場合、メールに管理用リンクを送信しました。" });
+    } catch (error) {
+      console.error("School management link request failed", error);
+      response.status(202).json({ ok: true, message: "登録情報が一致する場合、メールに管理用リンクを送信しました。" });
+    }
     return;
   }
 
-  const sessionToken = randomBytes(32).toString("base64url");
+  if (operation === "manage") {
+    const challengeId = typeof data.challengeId === "string" ? data.challengeId : "";
+    const token = typeof data.token === "string" ? data.token : "";
+    const action = data.action;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(challengeId)
+      || !token || token.length > 256
+      || !["rotate", "change_passphrase"].includes(String(action))) {
+      response.status(400).json({ error: "管理リンクまたは入力内容を確認してください。" });
+      return;
+    }
+    const selectedAction = action as "rotate" | "change_passphrase";
+    if (selectedAction === "rotate" && data.confirmRotation !== true) {
+      response.status(400).json({ error: "現在の招待コードが無効になることを確認してください。" });
+      return;
+    }
+    const needsPassphrase = selectedAction !== "rotate";
+    const passphrase = needsPassphrase ? cleanPassphrase(data.passphrase) : null;
+    if (needsPassphrase && (!passphrase || data.passphraseConfirm !== passphrase)) {
+      response.status(400).json({ error: "合言葉は16〜256文字で入力し、確認欄と一致させてください。" });
+      return;
+    }
+    const inviteOptions = selectedAction === "change_passphrase"
+      ? { label: "学校招待", maxUses: 1, expiresAt: dependencies.now().toISOString() }
+      : getInviteOptions(data, dependencies.now());
+    if (!inviteOptions) {
+      response.status(400).json({ error: "招待コードの利用回数と有効期限を確認してください。" });
+      return;
+    }
+    const code = selectedAction === "change_passphrase" ? null : generateInviteCode();
+    try {
+      const result = await dependencies.manage({
+        challengeId,
+        tokenHash: hashInviteCode(token),
+        action: selectedAction,
+        passphraseHash: passphrase ? createPassphraseHash(passphrase) : null,
+        inviteCodeHash: code ? hashInviteCode(code) : null,
+        ...inviteOptions
+      });
+      if (result.status === "invalid") {
+        response.status(403).json({ error: "管理リンクが無効・期限切れ、または使用済みです。" });
+        return;
+      }
+      if (result.status === "limit") {
+        response.status(429).json({ error: "招待コードの発行上限に達しました。時間をおいて再度お試しください。" });
+        return;
+      }
+      response.status(code ? 201 : 200).json({
+        ok: true,
+        ...(code ? { inviteCode: code, expiresAt: inviteOptions.expiresAt, maxUses: inviteOptions.maxUses } : {})
+      });
+    } catch (error) {
+      console.error("School management operation failed", error);
+      response.status(503).json({ error: "学校設定を更新できませんでした。時間をおいて再度お試しください。" });
+    }
+    return;
+  }
+
+  const setupToken = typeof data.setupToken === "string" ? data.setupToken : "";
+  const challengeId = typeof data.challengeId === "string" ? data.challengeId : null;
+  const passphrase = cleanPassphrase(data.passphrase);
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(setupToken)
+    || (challengeId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(challengeId))
+    || !passphrase || data.passphraseConfirm !== passphrase) {
+    response.status(400).json({ error: "専用URLと合言葉を確認してください。" });
+    return;
+  }
+  const inviteOptions = getInviteOptions(data, dependencies.now());
+  if (!inviteOptions) {
+    response.status(400).json({ error: "招待コードの利用回数と有効期限を確認してください。" });
+    return;
+  }
+  const code = generateInviteCode();
   try {
-    const joined = await dependencies.complete({
-      ...memberProfile,
+    const result = await dependencies.initialize({
+      challengeId,
       setupTokenHash: hashInviteCode(setupToken),
-      sessionTokenHash: hashInviteCode(sessionToken)
+      passphraseHash: createPassphraseHash(passphrase),
+      inviteCodeHash: hashInviteCode(code),
+      ...inviteOptions
     });
-    if (!joined) {
+    if (!result) {
       response.status(403).json({ error: "専用URLは無効か、期限切れ、または使用済みです。" });
       return;
     }
-    response.status(201).json({ token: sessionToken, user: joined.user });
+    response.status(201).json({
+      ok: true,
+      schoolName: result.schoolName,
+      inviteCode: code,
+      maxUses: inviteOptions.maxUses,
+      expiresAt: inviteOptions.expiresAt
+    });
   } catch (error) {
     console.error("School setup completion failed", error);
-    response.status(503).json({ error: "登録を完了できません。時間をおいて再度お試しください。" });
+    response.status(503).json({ error: "学校設定を完了できません。時間をおいて再度お試しください。" });
   }
 }
 

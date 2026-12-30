@@ -29,6 +29,7 @@ export interface InvitationRow {
   expires_at: string;
   is_active: boolean;
   created_at: string;
+  school_registration_id: string | null;
 }
 
 export interface AdvisorInviteRow {
@@ -68,9 +69,16 @@ export interface SchoolRegistrationRow {
 }
 
 export interface SchoolApprovalEmailTargets {
+  setup_token_id: string;
   registration_id: string;
   school_name: string;
   applicant_name: string;
+  applicant_email: string;
+  advisor_email: string;
+}
+
+export interface SchoolManagementEmailTargets {
+  school_name: string;
   applicant_email: string;
   advisor_email: string;
 }
@@ -154,15 +162,26 @@ function throwIfError(error: { message: string } | null, operation: string): voi
 export async function findInvitation(code: string): Promise<InvitationRow | null> {
   const { data, error } = await getSupabaseAdmin()
     .from("matti_invite_codes")
-    .select("id,code,label,passphrase_hash,school_name,role,max_uses,used_count,expires_at,is_active,created_at")
+    .select("id,code,label,passphrase_hash,school_name,role,max_uses,used_count,expires_at,is_active,created_at,school_registration_id")
     .eq("code", hashInviteCode(code))
     .maybeSingle();
   throwIfError(error, "invitation lookup");
   return data as InvitationRow | null;
 }
 
+export async function getSchoolPassphraseHash(registrationId: string): Promise<string | null> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("matti_school_settings")
+    .select("passphrase_hash")
+    .eq("registration_id", registrationId)
+    .maybeSingle();
+  throwIfError(error, "school passphrase lookup");
+  return data?.passphrase_hash || null;
+}
+
 export async function joinWithInvitation(input: {
   codeHash: string;
+  passphraseHash: string;
   tokenHash: string;
   nickname: string;
   avatar: string;
@@ -183,6 +202,7 @@ export async function joinWithInvitation(input: {
   try {
     const { data, error } = await supabase.rpc("matti_join_with_invite", {
       p_code_hash: input.codeHash,
+      p_passphrase_hash: input.passphraseHash,
       p_user_id: authResult.data.user.id,
       p_token_hash: input.tokenHash,
       p_nickname: input.nickname,
@@ -210,53 +230,81 @@ export async function joinWithInvitation(input: {
   return null;
 }
 
-export async function completeSchoolSetup(input: SchoolSetupProfile & {
+export async function completeSchoolSetup(input: {
+  challengeId: string | null;
   setupTokenHash: string;
-  sessionTokenHash: string;
-}): Promise<{ user: User; expiresAt: string } | null> {
-  const supabase = getSupabaseAdmin();
-  const { data: validToken, error: tokenError } = await supabase
-    .from("matti_school_setup_tokens")
-    .select("id")
-    .eq("token_hash", input.setupTokenHash)
-    .is("used_at", null)
-    .gt("expires_at", new Date().toISOString())
-    .maybeSingle();
-  throwIfError(tokenError, "school setup token lookup");
-  if (!validToken) return null;
-
-  const authResult = await supabase.auth.admin.createUser({
-    email: `${randomUUID()}@users.matti.invalid`,
-    password: randomUUID() + randomUUID(),
-    email_confirm: true,
-    user_metadata: { auth_provider: "school_setup" }
+  passphraseHash: string;
+  inviteCodeHash: string;
+  label: string;
+  maxUses: number;
+  expiresAt: string;
+}): Promise<{ registrationId: string; schoolName: string; inviteId: string } | null> {
+  const { data, error } = await getSupabaseAdmin().rpc("matti_complete_school_setup", {
+    p_challenge_id: input.challengeId,
+    p_token_hash: input.setupTokenHash,
+    p_passphrase_hash: input.passphraseHash,
+    p_invite_code_hash: input.inviteCodeHash,
+    p_label: input.label,
+    p_max_uses: input.maxUses,
+    p_expires_at: input.expiresAt
   });
-  throwIfError(authResult.error, "school setup auth user creation");
-  if (!authResult.data.user) throw new Error("Supabase Auth did not return the new user.");
+  throwIfError(error, "school setup completion");
+  const row = (Array.isArray(data) ? data[0] : data) as {
+    registration_id: string;
+    school_name: string;
+    invite_code_id: string;
+  } | undefined;
+  return row ? {
+    registrationId: row.registration_id,
+    schoolName: row.school_name,
+    inviteId: row.invite_code_id
+  } : null;
+}
 
-  try {
-    const { data, error } = await supabase.rpc("matti_complete_school_setup", {
-      p_token_hash: input.setupTokenHash,
-      p_user_id: authResult.data.user.id,
-      p_session_hash: input.sessionTokenHash,
-      p_nickname: input.nickname,
-      p_avatar: input.avatar,
-      p_part: input.part,
-      p_favorite_band: input.favoriteBand,
-      p_bio: input.bio
-    });
-    throwIfError(error, "school setup completion");
-    const row = (Array.isArray(data) ? data[0] : data) as ProfileRow | undefined;
-    if (row) return { user: toUser(row), expiresAt: row.expires_at || "" };
-  } catch (error) {
-    const cleanup = await supabase.auth.admin.deleteUser(authResult.data.user.id);
-    if (cleanup.error) console.error("Could not remove unused school setup Auth user", cleanup.error.message);
-    throw error;
-  }
+export async function requestSchoolManagement(input: {
+  schoolName: string;
+  email: string;
+  challengeId: string;
+  tokenHash: string;
+  expiresAt: string;
+}): Promise<SchoolManagementEmailTargets | null> {
+  const { data, error } = await getSupabaseAdmin().rpc("matti_request_school_management", {
+    p_school_name: input.schoolName,
+    p_email: input.email,
+    p_challenge_id: input.challengeId,
+    p_token_hash: input.tokenHash,
+    p_expires_at: input.expiresAt
+  });
+  throwIfError(error, "school management token request");
+  return (Array.isArray(data) ? data[0] : data) as SchoolManagementEmailTargets | null;
+}
 
-  const cleanup = await supabase.auth.admin.deleteUser(authResult.data.user.id);
-  throwIfError(cleanup.error, "unused school setup auth user cleanup");
-  return null;
+export async function manageSchool(input: {
+  challengeId: string;
+  tokenHash: string;
+  action: "rotate" | "change_passphrase";
+  passphraseHash: string | null;
+  inviteCodeHash: string | null;
+  label: string;
+  maxUses: number;
+  expiresAt: string;
+}): Promise<{ status: "ok" | "invalid" | "limit"; inviteId: string | null }> {
+  const { data, error } = await getSupabaseAdmin().rpc("matti_manage_school", {
+    p_challenge_id: input.challengeId,
+    p_token_hash: input.tokenHash,
+    p_action: input.action,
+    p_passphrase_hash: input.passphraseHash,
+    p_invite_code_hash: input.inviteCodeHash,
+    p_label: input.label,
+    p_max_uses: input.maxUses,
+    p_expires_at: input.expiresAt
+  });
+  throwIfError(error, "school management operation");
+  const row = (Array.isArray(data) ? data[0] : data) as {
+    result: "ok" | "invalid" | "limit";
+    created_invite_id: string | null;
+  } | undefined;
+  return { status: row?.result || "invalid", inviteId: row?.created_invite_id || null };
 }
 
 export async function validateSupabaseSession(tokenHash: string): Promise<User | null> {
@@ -404,12 +452,14 @@ export async function claimSupabaseSchoolRegistration(input: {
   setupTokenHash: string;
   expiresAt: string;
   decidedBy: string | null;
+  setupTokenId: string;
 }): Promise<SchoolApprovalEmailTargets | null> {
   const { data, error } = await getSupabaseAdmin().rpc("matti_claim_school_registration", {
     p_registration_id: input.registrationId,
     p_token_hash: input.setupTokenHash,
     p_expires_at: input.expiresAt,
-    p_decided_by: input.decidedBy
+    p_decided_by: input.decidedBy,
+    p_setup_token_id: input.setupTokenId
   });
   throwIfError(error, "school registration approval");
   return (Array.isArray(data) ? data[0] : data) as SchoolApprovalEmailTargets | null;

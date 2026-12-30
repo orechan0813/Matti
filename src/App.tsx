@@ -166,9 +166,8 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
   return { room, setRoom, messages, players, socket: socketRef };
 }
 
-function JoinScreen({ onJoin, setupToken }: {
+function JoinScreen({ onJoin }: {
   onJoin: (token: string, user: User) => void;
-  setupToken?: string;
 }) {
   const [inviteCode, setInviteCode] = useState("");
   const [passphrase, setPassphrase] = useState("");
@@ -186,11 +185,12 @@ function JoinScreen({ onJoin, setupToken }: {
     setBusy(true);
     setError("");
     try {
-      const response = await fetch(setupToken ? "/api/school-setup" : "/api/join", {
+      const response = await fetch("/api/join", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...(setupToken ? { setupToken } : { inviteCode, passphrase }),
+          inviteCode,
+          passphrase,
           nickname,
           part,
           bandName,
@@ -229,15 +229,13 @@ function JoinScreen({ onJoin, setupToken }: {
       <div className="join-card-header">
         <div className="brand-mark" aria-hidden="true">M</div>
         <p className="eyebrow">AFTER-SCHOOL MUSIC TAVERN</p>
-        <h1 id="join-title">{setupToken ? "学校の部室へようこそ。" : "扉の向こうは、放課後。"}</h1>
-        <p className="muted">{setupToken ? "専用URLからプロフィールを登録してください。" : "仲間の音が待つ、軽音部のオンライン酒場。"}</p>
-        <div className="window-caption"><span className="cursor-blink">▶</span> {setupToken ? "学校登録のセットアップ" : "招待された部員の入室受付中"}</div>
+        <h1 id="join-title">扉の向こうは、放課後。</h1>
+        <p className="muted">仲間の音が待つ、軽音部のオンライン酒場。</p>
+        <div className="window-caption"><span className="cursor-blink">▶</span> 招待された部員の入室受付中</div>
       </div>
       <form onSubmit={submit}>
-        {!setupToken && <>
-          <label>招待コード<input required value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} autoComplete="off" placeholder="招待コードを入力" /></label>
-          <label>部内合言葉<input required type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="current-password" placeholder="合言葉を入力" /></label>
-        </>}
+        <label>招待コード<input required value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} autoComplete="off" placeholder="招待コードを入力" /></label>
+        <label>部内合言葉<input required type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="current-password" placeholder="合言葉を入力" /></label>
         <div className="form-grid">
           <label>ニックネーム<input required maxLength={16} value={nickname} onChange={(e) => setNickname(e.target.value)} autoComplete="nickname" placeholder="表示名" /></label>
           <label>担当パート<select value={part} onChange={(e) => setPart(e.target.value)}>
@@ -249,12 +247,12 @@ function JoinScreen({ onJoin, setupToken }: {
         <div className="color-row"><span>アバターカラー</span>{colors.map((color) => <button key={color} type="button" aria-label={`色 ${color}`} aria-pressed={avatarColor === color} className={`color-dot ${avatarColor === color ? "chosen" : ""}`} style={{ backgroundColor: color }} onClick={() => setAvatarColor(color)} />)}</div>
         {error && <p className="error" role="alert">{error}</p>}
         <button className="primary-button full-width join-button" disabled={busy}>
-          {busy ? <><span className="door-spinner" aria-hidden="true" />扉を開いています…</> : <><span className="cursor-blink" aria-hidden="true">▶</span> {setupToken ? "プロフィールを登録する" : "部室に入る"}</>}
+          {busy ? <><span className="door-spinner" aria-hidden="true" />扉を開いています…</> : <><span className="cursor-blink" aria-hidden="true">▶</span> 部室に入る</>}
         </button>
       </form>
-      {!setupToken && <div className="school-application">
+      <div className="school-application">
         <button type="button" onClick={() => setShowSchoolRegistration(true)}>新規学校登録申請を開く</button>
-      </div>}
+      </div>
       <p className="fine-print">本名やSNSアカウントなど、個人情報は入力しないでください。</p>
     </section>
     {showSchoolRegistration && <SchoolRegistrationDialog onClose={() => setShowSchoolRegistration(false)} />}
@@ -805,21 +803,166 @@ export default function App() {
 }
 
 function SchoolSetupPage() {
-  const [setupToken] = useState(() => new URLSearchParams(window.location.search).get("token"));
+  const [link] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      token: params.get("token") || "",
+      challengeId: params.get("challenge") || "",
+      manage: params.get("manage") === "1"
+    };
+  });
+  const [managementAction, setManagementAction] = useState<"rotate" | "change_passphrase">("rotate");
+  const [schoolName, setSchoolName] = useState("");
+  const [email, setEmail] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [passphraseConfirm, setPassphraseConfirm] = useState("");
+  const [maxUses, setMaxUses] = useState(100);
+  const [expiresInDays, setExpiresInDays] = useState(90);
+  const [confirmedRotation, setConfirmedRotation] = useState(false);
+  const [inviteCode, setInviteCode] = useState("");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   useEffect(() => {
-    if (setupToken) window.history.replaceState(null, "", "/setup");
-  }, [setupToken]);
+    if (link.token) window.history.replaceState(null, "", "/setup");
+  }, [link.token]);
 
-  if (!setupToken) {
-    return <main className="join-page"><section className="join-card pixel-frame">
-      <h1>専用URLを確認できません</h1>
-      <p className="error">メールに記載されたURLを開き直してください。</p>
-    </section></main>;
+  const isInitialSetup = Boolean(link.token && !link.manage);
+  const isManagementLink = Boolean(link.token && link.manage);
+  const needsPassphrase = isInitialSetup || (isManagementLink && managementAction !== "rotate");
+  const needsInvite = isInitialSetup || (isManagementLink && managementAction !== "change_passphrase");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setMessage("");
+    setInviteCode("");
+    setCopied(false);
+    try {
+      const body = isInitialSetup
+        ? {
+            setupToken: link.token,
+            challengeId: link.challengeId || undefined,
+            passphrase,
+            passphraseConfirm,
+            maxUses,
+            expiresInDays
+          }
+        : isManagementLink
+          ? {
+              operation: "manage",
+              token: link.token,
+              challengeId: link.challengeId,
+              action: managementAction,
+              confirmRotation: managementAction === "rotate" ? confirmedRotation : undefined,
+              passphrase: needsPassphrase ? passphrase : undefined,
+              passphraseConfirm: needsPassphrase ? passphraseConfirm : undefined,
+              maxUses,
+              expiresInDays
+            }
+          : { operation: "request", schoolName, email };
+      const response = await fetch("/api/school-setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const result = await response.json() as {
+        ok?: boolean;
+        schoolName?: string;
+        inviteCode?: string;
+        message?: string;
+        error?: string;
+      };
+      if (!response.ok) throw new Error(result.error || "学校設定を完了できませんでした。");
+      if (result.inviteCode) {
+        setInviteCode(result.inviteCode);
+        setMessage(`${result.schoolName || schoolName || "学校"} の招待コードを発行しました。`);
+      } else {
+        setMessage(result.message || (managementAction === "change_passphrase"
+          ? "学校の合言葉を変更しました。"
+          : "登録情報が一致する場合、メールに管理用リンクを送信しました。"));
+      }
+      setPassphrase("");
+      setPassphraseConfirm("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "学校設定を完了できませんでした。");
+    } finally {
+      setBusy(false);
+    }
   }
-  return <JoinScreen setupToken={setupToken} onJoin={(sessionToken) => {
-    localStorage.setItem("matti-session", sessionToken);
-    window.location.replace("/");
-  }} />;
+
+  async function copyInviteCode() {
+    try {
+      await navigator.clipboard.writeText(inviteCode);
+      setCopied(true);
+    } catch {
+      setError("コピーできませんでした。コードを選択してコピーしてください。");
+    }
+  }
+
+  return <main className="join-page">
+    <section className="join-card pixel-frame school-setup-card" aria-labelledby="school-setup-title">
+      <div className="join-card-header">
+        <div className="brand-mark" aria-hidden="true">M</div>
+        <p className="eyebrow">MATTI SCHOOL ACCESS</p>
+        <h1 id="school-setup-title">{isInitialSetup ? "学校の部室を準備する" : "学校設定・招待コード管理"}</h1>
+        <p className="muted">{isInitialSetup ? "学校の合言葉を設定して、部員用コードを発行します。" : "学校の合言葉と部員用コードを管理します。"}</p>
+      </div>
+
+      {inviteCode ? <div className="school-code-result" role="status">
+        <h2>招待コード</h2>
+        <p>{message}</p>
+        <output className="school-invite-code">{inviteCode}</output>
+        <button className="primary-button full-width" type="button" onClick={() => void copyInviteCode()}>
+          {copied ? "コピーしました" : "招待コードをコピー"}
+        </button>
+        <p className="fine-print">このコードはこの画面でのみ表示されます。安全な方法で部員に共有してください。</p>
+      </div> : <form onSubmit={submit}>
+        {isManagementLink ? <>
+          <label>操作<select value={managementAction} onChange={(event) => {
+            setManagementAction(event.target.value as typeof managementAction);
+            setConfirmedRotation(false);
+          }}>
+            <option value="rotate">招待コードを再発行</option>
+            <option value="change_passphrase">学校の合言葉を変更</option>
+          </select></label>
+          <p className="school-setup-note">このリンクは1回のみ有効です。コード再発行後、以前のコードはすぐに無効になります。</p>
+          {managementAction === "rotate" && <label className="school-confirmation">
+            <input required type="checkbox" checked={confirmedRotation} onChange={(event) => setConfirmedRotation(event.target.checked)} />
+            現在の招待コードが直ちに無効になることを確認しました
+          </label>}
+        </> : isInitialSetup ? <p className="school-setup-note">この専用リンクは1回のみ有効です。設定後、登録メールへの認証リンクから再発行や合言葉変更ができます。</p> : <>
+          <label>学校名<input required maxLength={100} value={schoolName} onChange={(event) => setSchoolName(event.target.value)} autoComplete="organization" /></label>
+          <label>登録メールアドレス<input required type="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" /></label>
+          <p className="school-setup-note">登録情報が一致すると、申請時のメールアドレスにワンタイムURLを送信します。再発行すると以前の招待コードはすぐに無効になります。</p>
+        </>}
+
+        {needsPassphrase && <>
+          <label>学校の合言葉<input required type="password" minLength={16} maxLength={256} value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="new-password" placeholder="16文字以上" /></label>
+          <label>合言葉（確認）<input required type="password" minLength={16} maxLength={256} value={passphraseConfirm} onChange={(event) => setPassphraseConfirm(event.target.value)} autoComplete="new-password" /></label>
+        </>}
+
+        {needsInvite && <div className="form-grid">
+          <label>利用回数<input required type="number" min={1} max={10000} value={maxUses} onChange={(event) => setMaxUses(Number(event.target.value))} /></label>
+          <label>有効日数<input required type="number" min={1} max={365} value={expiresInDays} onChange={(event) => setExpiresInDays(Number(event.target.value))} /></label>
+        </div>}
+        {error && <p className="error" role="alert">{error}</p>}
+        {message && <p className="school-setup-success" role="status">{message}</p>}
+        <button className="primary-button full-width" disabled={busy}>
+          {busy ? "処理しています…" : isInitialSetup
+            ? "合言葉を設定して招待コードを発行"
+            : isManagementLink
+              ? managementAction === "change_passphrase" ? "合言葉を変更" : "旧コードを無効化して再発行"
+              : "認証リンクをメールで受け取る"}
+        </button>
+      </form>}
+
+      {error && inviteCode && <p className="error" role="alert">{error}</p>}
+      <p className="fine-print">メールアカウントのパスワードをMattiが尋ねることはありません。</p>
+    </section>
+  </main>;
 }
 
 function MattiApp() {

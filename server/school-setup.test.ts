@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   approveSchoolRegistrationAndNotify,
   schoolSetupHandler
 } from "./school-setup.ts";
-import { hashInviteCode, type SchoolApprovalEmailTargets } from "./supabase.ts";
-import type { User } from "../src/types.ts";
+import { hashInviteCode, verifyPassphrase, type SchoolApprovalEmailTargets } from "./supabase.ts";
 
 const targets: SchoolApprovalEmailTargets = {
+  setup_token_id: "abcdefab-cdef-4abc-8def-abcdefabcdef",
   registration_id: "12345678-1234-4234-8234-123456789012",
   school_name: "桜高校",
   applicant_name: "山田 花子",
@@ -19,6 +20,7 @@ test("school registration can be claimed and emailed only once", async () => {
   let claimed = false;
   let sentCount = 0;
   let sentSetupUrl = "";
+  let claimedSetupTokenId = "";
   const statuses: string[] = [];
   const dependencies = {
     environment: {
@@ -27,10 +29,11 @@ test("school registration can be claimed and emailed only once", async () => {
       MATTI_APP_URL: "https://matti.example"
     },
     now: () => new Date("2026-12-30T04:00:00.000Z"),
-    claim: async (input: { setupTokenHash: string }) => {
+    claim: async (input: { setupTokenHash: string; setupTokenId: string }) => {
       if (claimed) return null;
       claimed = true;
       assert.match(input.setupTokenHash, /^[0-9a-f]{64}$/u);
+      claimedSetupTokenId = input.setupTokenId;
       return targets;
     },
     sendEmail: async (_application: SchoolApprovalEmailTargets, setupUrl: string) => {
@@ -49,6 +52,7 @@ test("school registration can be claimed and emailed only once", async () => {
   assert.equal(sentCount, 1);
   assert.deepEqual(statuses, ["sent"]);
   const token = new URL(sentSetupUrl).searchParams.get("token");
+  assert.equal(new URL(sentSetupUrl).searchParams.get("challenge"), claimedSetupTokenId);
   assert.ok(token);
   assert.notEqual(hashInviteCode(token), token);
   assert.equal(results.find(Boolean)?.expiresAt, "2026-12-31T04:00:00.000Z");
@@ -76,64 +80,76 @@ class MockApiResponse {
 
 const validSetup = {
   setupToken: "a".repeat(43),
-  nickname: "花子",
-  avatarColor: "#83b8e3",
-  part: "Gt",
-  bandName: "放課後セッションズ",
-  tagline: "音楽が好き"
+  challengeId: "abcdefab-cdef-4abc-8def-abcdefabcdef",
+  passphrase: "school-passphrase-long",
+  passphraseConfirm: "school-passphrase-long",
+  maxUses: 100,
+  expiresInDays: 90
 };
 
-const user: User = {
-  id: "user-id",
-  nickname: "花子",
-  schoolName: "桜高校",
-  bandName: "放課後セッションズ",
-  tagline: "音楽が好き",
-  part: "Gt",
-  avatarColor: "#83b8e3",
-  fiscalYear: 2026,
-  role: "member"
-};
+const apiDependencies = (overrides: Partial<Parameters<typeof schoolSetupHandler>[2]> = {}) => ({
+  initialize: async () => ({
+    registrationId: targets.registration_id,
+    schoolName: targets.school_name,
+    inviteId: "invite-id"
+  }),
+  requestManagement: async () => null,
+  manage: async () => ({ status: "invalid" as const, inviteId: null }),
+  sendManagementEmail: async () => {},
+  environment: {
+    RESEND_API_KEY: "test-key",
+    RESEND_FROM_EMAIL: "noreply@example.jp",
+    MATTI_APP_URL: "https://matti.example"
+  },
+  now: () => new Date("2026-12-30T04:00:00.000Z"),
+  ...overrides
+});
 
-test("school setup validates the profile and completes with hashed one-time credentials", async () => {
+test("school setup stores a scrypt school passphrase and returns the first invite once", async () => {
   const response = new MockApiResponse();
-  let completedInput: unknown;
+  let initializedInput: Parameters<NonNullable<Parameters<typeof schoolSetupHandler>[2]>["initialize"]>[0] | undefined;
+  let tokenConsumed = false;
   await schoolSetupHandler({
     method: "POST",
     headers: { host: "matti.example", origin: "https://matti.example" },
     body: validSetup
   }, response, {
-    complete: async (input) => {
-      completedInput = input;
-      return { user, expiresAt: "2027-01-06T04:00:00.000Z" };
-    },
-    isProfileSafe: async () => true,
-    recordUnsafeProfile: async () => {}
+    ...apiDependencies(),
+    initialize: async (input) => {
+      initializedInput = input;
+      if (tokenConsumed) return null;
+      tokenConsumed = true;
+      return { registrationId: targets.registration_id, schoolName: targets.school_name, inviteId: "invite-id" };
+    }
   });
   assert.equal(response.statusCode, 201);
-  const sessionToken = (response.body as { token: string }).token;
-  assert.match(sessionToken, /^[A-Za-z0-9_-]{43}$/u);
-  assert.deepEqual(completedInput, {
-    nickname: "花子",
-    avatar: "#83b8e3",
-    part: "Gt",
-    favoriteBand: "放課後セッションズ",
-    bio: "音楽が好き",
-    setupTokenHash: hashInviteCode(validSetup.setupToken),
-    sessionTokenHash: hashInviteCode(sessionToken)
+  const result = response.body as { inviteCode: string; schoolName: string };
+  assert.equal(result.schoolName, targets.school_name);
+  assert.match(result.inviteCode, /^[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]{24}$/u);
+  assert.ok(initializedInput);
+  assert.equal(initializedInput.setupTokenHash, hashInviteCode(validSetup.setupToken));
+  assert.equal(initializedInput.inviteCodeHash, hashInviteCode(result.inviteCode));
+  assert.notEqual(initializedInput.passphraseHash, validSetup.passphrase);
+  assert.equal(verifyPassphrase(validSetup.passphrase, initializedInput.passphraseHash), true);
+  assert.equal(initializedInput.maxUses, 100);
+  assert.equal(initializedInput.expiresAt, "2027-03-30T04:00:00.000Z");
+
+  const repeated = new MockApiResponse();
+  await schoolSetupHandler({ method: "POST", headers: {}, body: validSetup }, repeated, {
+    ...apiDependencies(),
+    initialize: async () => null
   });
+  assert.equal(repeated.statusCode, 403);
 });
 
 test("school setup rejects malformed and cross-origin requests before consuming a token", async () => {
-  let completionCalls = 0;
-  const dependencies = {
-    complete: async () => {
-      completionCalls++;
-      return { user, expiresAt: "" };
-    },
-    isProfileSafe: async () => true,
-    recordUnsafeProfile: async () => {}
-  };
+  let initializeCalls = 0;
+  const dependencies = apiDependencies({
+    initialize: async () => {
+      initializeCalls++;
+      return null;
+    }
+  });
   const malformedResponse = new MockApiResponse();
   await schoolSetupHandler({
     method: "POST",
@@ -149,5 +165,127 @@ test("school setup rejects malformed and cross-origin requests before consuming 
     body: validSetup
   }, originResponse, dependencies);
   assert.equal(originResponse.statusCode, 403);
-  assert.equal(completionCalls, 0);
+  assert.equal(initializeCalls, 0);
+});
+
+test("management requests send a challenge URL but return the same response for unknown schools", async () => {
+  let sentUrl = "";
+  let mailCount = 0;
+  const dependencies = apiDependencies({
+    requestManagement: async (input) => {
+      assert.match(input.tokenHash, /^[0-9a-f]{64}$/u);
+      assert.notEqual(input.tokenHash, "plain-management-token");
+      return targets;
+    },
+    sendManagementEmail: async (_application, url) => {
+      sentUrl = url;
+      mailCount++;
+    }
+  });
+  const response = new MockApiResponse();
+  await schoolSetupHandler({
+    method: "POST",
+    headers: { host: "matti.example" },
+    body: { operation: "request", schoolName: targets.school_name, email: targets.applicant_email }
+  }, response, dependencies);
+  assert.equal(response.statusCode, 202);
+  assert.equal(mailCount, 1);
+  assert.equal(new URL(sentUrl).searchParams.get("manage"), "1");
+  assert.ok(new URL(sentUrl).searchParams.get("challenge"));
+  assert.ok(new URL(sentUrl).searchParams.get("token"));
+
+  const unknown = new MockApiResponse();
+  await schoolSetupHandler({
+    method: "POST",
+    headers: {},
+    body: { operation: "request", schoolName: targets.school_name, email: targets.applicant_email }
+  }, unknown, apiDependencies({ requestManagement: async () => null }));
+  assert.equal(unknown.statusCode, response.statusCode);
+  assert.deepEqual(unknown.body, response.body);
+});
+
+test("management token authorizes code rotation once and reports rate limits", async () => {
+  let lastInput: Parameters<NonNullable<Parameters<typeof schoolSetupHandler>[2]>["manage"]>[0] | undefined;
+  let operationCount = 0;
+  const managementBody = {
+    operation: "manage",
+    token: "opaque-management-token",
+    challengeId: "abcdefab-cdef-4abc-8def-abcdefabcdef",
+    action: "rotate",
+    confirmRotation: true,
+    maxUses: 20,
+    expiresInDays: 14
+  };
+  const dependencies = apiDependencies({
+    manage: async (input) => {
+      lastInput = input;
+      operationCount++;
+      return operationCount === 1
+        ? { status: "ok", inviteId: "new-invite" }
+        : { status: "limit", inviteId: null };
+    }
+  });
+  const response = new MockApiResponse();
+  await schoolSetupHandler({ method: "POST", headers: {}, body: managementBody }, response, dependencies);
+  assert.equal(response.statusCode, 201);
+  const result = response.body as { inviteCode: string };
+  assert.match(result.inviteCode, /^[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]{24}$/u);
+  assert.equal(lastInput?.action, "rotate");
+  assert.equal(lastInput?.tokenHash, hashInviteCode(managementBody.token));
+  assert.equal(lastInput?.inviteCodeHash, hashInviteCode(result.inviteCode));
+  assert.equal(lastInput?.passphraseHash, null);
+  assert.equal(lastInput?.maxUses, managementBody.maxUses);
+  assert.equal(lastInput?.expiresAt, "2027-01-13T04:00:00.000Z");
+
+  const unconfirmed = new MockApiResponse();
+  await schoolSetupHandler({
+    method: "POST",
+    headers: {},
+    body: { ...managementBody, confirmRotation: false }
+  }, unconfirmed, dependencies);
+  assert.equal(unconfirmed.statusCode, 400);
+  assert.equal(operationCount, 1);
+
+  const limited = new MockApiResponse();
+  await schoolSetupHandler({ method: "POST", headers: {}, body: managementBody }, limited, dependencies);
+  assert.equal(limited.statusCode, 429);
+  assert.equal((limited.body as { inviteCode?: string }).inviteCode, undefined);
+});
+
+test("management passphrase changes never return a code and pass only its scrypt hash", async () => {
+  let sentPassphraseHash: string | null = null;
+  const response = new MockApiResponse();
+  await schoolSetupHandler({
+    method: "POST",
+    headers: {},
+    body: {
+      operation: "manage",
+      token: "opaque-management-token",
+      challengeId: "abcdefab-cdef-4abc-8def-abcdefabcdef",
+      action: "change_passphrase",
+      passphrase: "new-school-passphrase",
+      passphraseConfirm: "new-school-passphrase"
+    }
+  }, response, apiDependencies({
+    manage: async (input) => {
+      sentPassphraseHash = input.passphraseHash;
+      return { status: "ok", inviteId: null };
+    }
+  }));
+  assert.equal(response.statusCode, 200);
+  assert.equal((response.body as { inviteCode?: string }).inviteCode, undefined);
+  assert.ok(sentPassphraseHash);
+  assert.notEqual(sentPassphraseHash, "new-school-passphrase");
+  assert.equal(verifyPassphrase("new-school-passphrase", sentPassphraseHash), true);
+});
+
+test("migration keeps rotation, attempt, and issuance limits in the transaction RPC", async () => {
+  const migration = await readFile(new URL("../db/supabase_migration.sql", import.meta.url), "utf8");
+  assert.match(migration, /weekly_limit CONSTANT INTEGER := 2/u);
+  assert.match(migration, /monthly_limit CONSTANT INTEGER := 5/u);
+  assert.match(migration, /failed_attempts = failed_attempts \+ 1/u);
+  assert.match(migration, /failed_attempts < 5/u);
+  assert.match(migration, /SET is_active = false[\s\S]*?school_registration_id = token_row\.registration_id/u);
+  assert.match(migration, /INTERVAL '7 days'[\s\S]*?weekly_limit/u);
+  assert.match(migration, /INTERVAL '30 days'[\s\S]*?monthly_limit/u);
 });

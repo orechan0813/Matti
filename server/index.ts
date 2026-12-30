@@ -38,6 +38,7 @@ import {
   getSupabaseInvitations,
   getMutedUntil,
   getSupabaseProfile,
+  getSchoolPassphraseHash,
   getSupabaseMutedProfiles,
   getSupabaseProfiles,
   getSupabaseReports,
@@ -403,7 +404,10 @@ app.post("/api/join", async (req, res) => {
       res.status(403).json({ error: "招待コードが無効か、有効期限が切れています。" });
       return;
     }
-    if (!verifyPassphrase(passphrase, invitation.passphrase_hash)) {
+    const expectedPassphraseHash = invitation.school_registration_id
+      ? await getSchoolPassphraseHash(invitation.school_registration_id)
+      : invitation.passphrase_hash;
+    if (!expectedPassphraseHash || !verifyPassphrase(passphrase, expectedPassphraseHash)) {
       res.status(403).json({ error: "部内合言葉が違うようです。確認してみてください。" });
       return;
     }
@@ -414,6 +418,7 @@ app.post("/api/join", async (req, res) => {
     const token = randomUUID() + randomUUID();
     const joined = await joinWithInvitation({
       codeHash: hashInviteCode(inviteCode.trim()),
+      passphraseHash: expectedPassphraseHash,
       tokenHash: hash(token),
       nickname: cleanNickname,
       avatar: avatarColor,

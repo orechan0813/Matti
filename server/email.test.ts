@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sendSchoolApprovalEmails } from "./email.ts";
+import { sendSchoolApprovalEmails, sendSchoolManagementEmail } from "./email.ts";
 import type { SchoolApprovalEmailTargets } from "./supabase.ts";
 
 const application: SchoolApprovalEmailTargets = {
+  setup_token_id: "abcdefab-cdef-4abc-8def-abcdefabcdef",
   registration_id: "registration-id",
   school_name: "桜高校",
   applicant_name: "山田 花子",
@@ -19,7 +20,7 @@ test("approval mail sends the same one-time setup URL to both recipients in one 
   });
   await sendSchoolApprovalEmails(
     application,
-    "https://matti.example/setup?token=one-time-token",
+    "https://matti.example/setup?token=one-time-token&challenge=abcdefab-cdef-4abc-8def-abcdefabcdef",
     "2026-12-31T04:00:00.000Z",
     environment,
     async (input, init) => {
@@ -36,9 +37,10 @@ test("approval mail sends the same one-time setup URL to both recipients in one 
   ]);
   assert.equal(new Headers(requests[0].init?.headers).get("authorization"), "Bearer test-api-key");
   const body = JSON.parse(String(requests[0].init?.body)) as { text: string };
-  assert.match(body.text, /https:\/\/matti\.example\/setup\?token=one-time-token/u);
+  assert.match(body.text, /https:\/\/matti\.example\/setup\?token=one-time-token&challenge=/u);
   assert.match(body.text, /1回のみ使用/u);
-  assert.doesNotMatch(body.text, /招待コード|合言葉/u);
+  assert.match(body.text, /招待コード/u);
+  assert.match(body.text, /合言葉/u);
 });
 
 test("approval mail fails explicitly when Resend is not configured or rejects a send", async () => {
@@ -56,4 +58,23 @@ test("approval mail fails explicitly when Resend is not configured or rejects a 
     ),
     /status 500/u
   );
+});
+
+test("school management email explains that rotating a code invalidates the old one", async () => {
+  let requestBody = "";
+  await sendSchoolManagementEmail(
+    application,
+    "https://matti.example/setup?manage=1&token=secret&challenge=challenge-id",
+    "2026-12-30T04:20:00.000Z",
+    { RESEND_API_KEY: "test", RESEND_FROM_EMAIL: "noreply@example.jp" },
+    async (_input, init) => {
+      requestBody = String(init?.body);
+      return new Response(null, { status: 202 });
+    }
+  );
+  const body = JSON.parse(requestBody) as { to: string[]; text: string };
+  assert.deepEqual(body.to, ["applicant@example.jp", "advisor@example.jp"]);
+  assert.match(body.text, /以前のコードはすぐに無効/u);
+  assert.match(body.text, /ワンタイムURL/u);
+  assert.doesNotMatch(body.text, /パスワードを入力|メールパスワード/u);
 });

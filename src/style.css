@@ -181,6 +181,25 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .application-success h3 { margin: 16px 0 8px; color: #ffe6ad; font-size: 20px; }
 .application-success p { margin: 0 0 18px; color: #d1c3a3; font-size: 12px; }
 .fine-print { margin: 15px 0 0; color: #b6a58b; text-align: center; font-size: 10px; }
+.school-setup-card form { text-align: left; }
+.school-setup-note, .school-setup-success {
+  margin: 3px 0; padding: 10px 12px; font-size: 12px; line-height: 1.7;
+}
+.school-setup-note { color: #dfcfad; background: #211d21; border-left: 3px solid #d5ab64; }
+.school-setup-success { color: #e2edc5; background: #26342a; border-left: 3px solid #a6c381; }
+.school-setup-card .school-confirmation {
+  display: flex; grid-template-columns: auto 1fr; align-items: center; gap: 9px;
+  color: #f0dfb8; font-size: 11px; line-height: 1.6;
+}
+.school-setup-card .school-confirmation input { width: 18px; min-height: 18px; flex: 0 0 18px; accent-color: #b3c58a; }
+.school-code-result { display: grid; gap: 12px; margin-top: 20px; text-align: center; }
+.school-code-result h2 { margin: 0; color: #ffe6ad; font-size: 18px; }
+.school-code-result p { margin: 0; color: #d1c3a3; font-size: 12px; line-height: 1.7; }
+.school-invite-code {
+  display: block; padding: 15px 12px; color: #fff1d2; background: #17191f;
+  border: 2px solid #d5ab64; font: 16px var(--mono); overflow-wrap: anywhere; user-select: all;
+}
+.school-code-result .fine-print { margin-top: 0; }
 .is-entering .join-card { animation: tavern-arrive .3s steps(3, end) both, door-jostle .3s steps(2, end) infinite; }
 @keyframes cursor-blink { to { visibility: hidden; } }
 @keyframes spinner-turn { to { transform: rotate(360deg); } }
