@@ -6,8 +6,9 @@ import { fileURLToPath } from "node:url";
 import cors from "cors";
 import { Server } from "socket.io";
 import { makePatrolSummary, makeTopic } from "./ai.ts";
+import { adminRoomOverrideHandler } from "./admin-room-override.ts";
 import { joinHandler } from "./join-handler.ts";
-import { isWithinRoomHours } from "./room-hours.ts";
+import { createRoomOverrideCache, isRoomOpenFor, isWithinRoomHours } from "./room-hours.ts";
 import {
   activeBoards,
   addBoardPost,
@@ -43,6 +44,7 @@ import {
   getSupabaseReports,
   getSupabaseSafetyEvents,
   getSupabaseSchoolRegistrations,
+  getRoomOverride,
   getSupabaseTopics,
   insertInvitation,
   persistReport,
@@ -69,6 +71,7 @@ const io = new Server(httpServer, {
 const port = Number(process.env.PORT) || 3001;
 const socketUsers = new Map<string, User>();
 const activeSeats = new Map<string, Set<string>>();
+const roomOverrideCache = createRoomOverrideCache(getRoomOverride);
 const playerPositions = new Map<string, { x: number; y: number }>();
 const lastMoveAt = new Map<string, number>();
 let chatEpoch = 0;
@@ -100,6 +103,11 @@ function isRoomOpen(): boolean {
   if (roomShutdown) return false;
   if (alwaysOpen) return true;
   return isWithinRoomHours();
+}
+
+async function isRoomOpenForSchool(schoolName: string): Promise<boolean> {
+  if (roomShutdown) return false;
+  return isRoomOpenFor(schoolName, roomOverrideCache.get, isRoomOpen);
 }
 
 function tokyoDateKey(): string {
@@ -200,7 +208,7 @@ async function requireRoomAction(
     }
     const muted = await isMuted(user.id);
     const denial = roomActionDenial({
-      open: isRoomOpen(),
+      open: await isRoomOpenForSchool(user.schoolName),
       muted,
       position: getActivePosition(user.id, token, target),
       target,
@@ -274,11 +282,11 @@ function serializeTables(userId: string) {
   });
 }
 
-function stateFor(user: User) {
+async function stateFor(user: User) {
   const isModerator = hasRole(user, ["moderator", "admin"]);
   return {
     currentUser: user,
-    open: isRoomOpen(),
+    open: await isRoomOpenForSchool(user.schoolName),
     alwaysOpen,
     closedByAdmin: roomShutdown,
     message: "千葉の間",
@@ -301,7 +309,11 @@ function stateFor(user: User) {
 
 function broadcastState(): void {
   for (const [socketId, user] of socketUsers) {
-    io.to(socketId).emit("room:state", stateFor(user));
+    void stateFor(user).then((state) => {
+      io.to(socketId).emit("room:state", state);
+    }).catch((error: unknown) => {
+      console.error("Room state broadcast failed", error);
+    });
   }
 }
 
@@ -323,8 +335,15 @@ function ejectUserFromTables(userId: string): void {
 
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
 
+app.post("/api/admin-room-override", (req, res) => adminRoomOverrideHandler(req, res, {
+  onUpdated: () => {
+    roomOverrideCache.clear();
+    broadcastState();
+  }
+}));
+
 app.post("/api/join", (req, res) => joinHandler(req, res, {
-  isRoomOpen,
+  isRoomOpen: isRoomOpenForSchool,
   isProfileSafe: isMessageSafe,
   recordFilterDetection,
   onJoined: (user) => {
@@ -364,7 +383,7 @@ app.get("/api/state", requireUser, async (req: AuthenticatedRequest, res) => {
       table.currentTopic = persistedTopic.current_topic;
       table.lastTopicAt = persistedTopic.topic_updated_at ? Date.parse(persistedTopic.topic_updated_at) : 0;
     }
-    res.json(stateFor(req.user!));
+    res.json(await stateFor(req.user!));
   } catch (error) {
     console.error("Supabase profile list failed", error);
     res.status(503).json({ error: "部屋の状態を取得できません。" });
@@ -547,7 +566,7 @@ app.post("/api/tables/:tableId/vote", requireUser, async (req: AuthenticatedRequ
   }
   if (!await requireRoomAction(req.user!, req.authToken!, res, table, "投票対象テーブル")) return;
   table.poll.votes.set(req.user!.id, choice);
-  const state = stateFor(req.user!);
+  const state = await stateFor(req.user!);
   broadcastState();
   res.json({ ok: true, tables: state.tables });
 });
@@ -791,9 +810,13 @@ io.use((socket, next) => {
     next(new Error("認証が必要です。"));
     return;
   }
-  void validateSupabaseSession(hash(token)).then((user) => {
+  void validateSupabaseSession(hash(token)).then(async (user) => {
     if (!user) {
       next(new Error("認証が必要です。"));
+      return;
+    }
+    if (!await isRoomOpenForSchool(user.schoolName)) {
+      next(new Error("お店は閉店中です。"));
       return;
     }
     socket.data.user = user;
@@ -826,7 +849,7 @@ io.on("connection", (socket) => {
     return false;
   };
   const canUseRoom = async (target?: { x: number; y: number }): Promise<boolean> => {
-    if (!isRoomOpen()) {
+    if (!await isRoomOpenForSchool(user.schoolName)) {
       socket.emit("chat:error", { message: "お店は閉店中です。" });
       return false;
     }
@@ -862,8 +885,8 @@ io.on("connection", (socket) => {
   socket.broadcast.emit("player:joined", toAvatar(socket.id, user));
   io.emit("presence", { count: socketUsers.size });
 
-  socket.on("player:move", (input: unknown) => {
-    if (!isRoomOpen()) return;
+  socket.on("player:move", async (input: unknown) => {
+    if (!await isRoomOpenForSchool(user.schoolName)) return;
     const direction = input as { x?: unknown; y?: unknown } | null;
     if (!direction || typeof direction.x !== "number" || typeof direction.y !== "number"
       || !Number.isFinite(direction.x) || !Number.isFinite(direction.y)
@@ -934,7 +957,7 @@ io.on("connection", (socket) => {
 
   socket.on("chat:send", async (input: unknown) => {
     if (!await isSocketAuthorized()) return;
-    if (!isRoomOpen()) {
+    if (!await isRoomOpenForSchool(user.schoolName)) {
       socket.emit("chat:error", { message: "お店は閉店中です。" });
       return;
     }
@@ -961,7 +984,7 @@ io.on("connection", (socket) => {
       return;
     }
     if (!await isSocketAuthorized()) return;
-    if (!isRoomOpen()) {
+    if (!await isRoomOpenForSchool(user.schoolName)) {
       socket.emit("chat:error", { message: "お店は閉店中です。" });
       return;
     }
@@ -989,7 +1012,7 @@ io.on("connection", (socket) => {
       const currentEpoch = chatEpoch;
       try {
         const topic = await makeTopic(table);
-        if (topic && currentEpoch === chatEpoch && isRoomOpen()) {
+        if (topic && currentEpoch === chatEpoch && await isRoomOpenForSchool(user.schoolName)) {
           table.currentTopic = topic;
           try {
             await updateSupabaseTopic(table.id, topic);

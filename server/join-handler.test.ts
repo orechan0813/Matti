@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { debugFixture } from "./debug-fixture.ts";
 import { joinHandler, type JoinHandlerDependencies } from "./join-handler.ts";
 
 class MockResponse {
@@ -62,7 +63,7 @@ const joinedUser = {
 
 function dependencies(overrides: Partial<JoinHandlerDependencies> = {}): JoinHandlerDependencies {
   return {
-    isRoomOpen: () => true,
+    isRoomOpen: async () => true,
     isProfileSafe: async () => true,
     recordFilterDetection: async () => {},
     findInvitation: async () => invitation,
@@ -104,7 +105,7 @@ test("join handler validates an invite and returns a user session", async () => 
 
 test("join handler rejects closed rooms and malformed payloads", async () => {
   const closedResponse = new MockResponse();
-  await joinHandler({ method: "POST", body: validBody }, closedResponse, dependencies({ isRoomOpen: () => false }));
+  await joinHandler({ method: "POST", body: validBody }, closedResponse, dependencies({ isRoomOpen: async () => false }));
   assert.equal(closedResponse.statusCode, 403);
 
   const invalidResponse = new MockResponse();
@@ -138,4 +139,28 @@ test("join handler verifies the school passphrase before creating a session", as
   await joinHandler({ method: "POST", body: { ...validBody, passphrase: "incorrect-passphrase" } }, rejected, schoolDependencies);
   assert.equal(rejected.statusCode, 403);
   assert.equal(joinedCount, 1);
+});
+
+test("the short debug invite is accepted only outside production", async () => {
+  const originalNodeEnv = process.env.NODE_ENV;
+  const debugResponse = new MockResponse();
+  try {
+    process.env.NODE_ENV = "development";
+    await joinHandler({
+      method: "POST",
+      body: { ...validBody, inviteCode: debugFixture.inviteCode }
+    }, debugResponse, dependencies());
+    assert.equal(debugResponse.statusCode, 200);
+
+    process.env.NODE_ENV = "production";
+    const productionResponse = new MockResponse();
+    await joinHandler({
+      method: "POST",
+      body: { ...validBody, inviteCode: debugFixture.inviteCode }
+    }, productionResponse, dependencies());
+    assert.equal(productionResponse.statusCode, 400);
+  } finally {
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+  }
 });

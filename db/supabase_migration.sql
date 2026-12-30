@@ -97,6 +97,18 @@ CREATE TABLE IF NOT EXISTS public.matti_safety_events (
 CREATE INDEX IF NOT EXISTS matti_safety_events_created_idx
   ON public.matti_safety_events(created_at DESC);
 
+CREATE TABLE IF NOT EXISTS public.matti_room_overrides (
+  target_key TEXT PRIMARY KEY,
+  action TEXT NOT NULL CHECK (action IN ('open', 'close')),
+  expires_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT matti_room_overrides_target_key_check
+    CHECK (target_key = 'all' OR target_key LIKE 'school:%')
+);
+
+CREATE INDEX IF NOT EXISTS matti_room_overrides_expires_at_idx
+  ON public.matti_room_overrides(expires_at);
+
 CREATE TABLE IF NOT EXISTS public.matti_school_registrations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   school_name TEXT NOT NULL CHECK (char_length(school_name) <= 100),
@@ -773,6 +785,7 @@ DECLARE
     'matti_sessions',
     'matti_reports',
     'matti_safety_events',
+    'matti_room_overrides',
     'matti_school_registrations',
     'matti_school_setup_tokens',
     'matti_school_settings',

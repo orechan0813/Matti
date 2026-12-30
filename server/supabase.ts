@@ -91,6 +91,11 @@ export interface SchoolSetupProfile {
   bio: string;
 }
 
+export interface RoomOverrideRow {
+  action: "open" | "close";
+  expiresAt: string;
+}
+
 const inviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
 
 let adminClient: SupabaseClient | undefined;
@@ -602,5 +607,68 @@ export async function insertInvitation(input: {
   throwIfError(error, "invitation creation");
   if (!data) throw new Error("Supabase invitation creation failed: no invitation ID was returned.");
   return data.id;
+}
+
+export async function upsertDebugInvitation(input: {
+  code: string;
+  label: string;
+  passphraseHash: string;
+  schoolName: string;
+  maxUses: number;
+  expiresAt: string;
+}): Promise<string> {
+  const { data, error } = await getSupabaseAdmin().from("matti_invite_codes")
+    .upsert({
+      code: hashInviteCode(input.code),
+      label: input.label,
+      passphrase_hash: input.passphraseHash,
+      school_name: input.schoolName,
+      role: "member",
+      max_uses: input.maxUses,
+      used_count: 0,
+      expires_at: input.expiresAt,
+      is_active: true,
+      school_registration_id: null
+    }, { onConflict: "code" })
+    .select("id")
+    .single();
+  throwIfError(error, "debug invitation upsert");
+  if (!data) throw new Error("Supabase debug invitation upsert failed: no invitation ID was returned.");
+  return data.id;
+}
+
+export async function findSchoolNameByRegistrationId(registrationId: string): Promise<string | null> {
+  const { data, error } = await getSupabaseAdmin().from("matti_school_registrations")
+    .select("school_name")
+    .eq("id", registrationId)
+    .maybeSingle();
+  throwIfError(error, "room override school lookup");
+  return data?.school_name || null;
+}
+
+export async function getRoomOverride(target: string): Promise<RoomOverrideRow | null> {
+  const { data, error } = await getSupabaseAdmin().from("matti_room_overrides")
+    .select("action,expires_at")
+    .eq("target_key", target)
+    .gt("expires_at", new Date().toISOString())
+    .maybeSingle();
+  throwIfError(error, "room override lookup");
+  return data ? { action: data.action, expiresAt: data.expires_at } : null;
+}
+
+export async function upsertRoomOverride(input: {
+  target: string;
+  action: "open" | "close";
+  expiresAt: string;
+}): Promise<void> {
+  const targetKey = input.target === "all" ? "all" : `school:${input.target}`;
+  const { error } = await getSupabaseAdmin().from("matti_room_overrides")
+    .upsert({
+      target_key: targetKey,
+      action: input.action,
+      expires_at: input.expiresAt,
+      updated_at: new Date().toISOString()
+    }, { onConflict: "target_key" });
+  throwIfError(error, "room override update");
 }
 

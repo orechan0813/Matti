@@ -11,3 +11,54 @@ export function isWithinRoomHours(date = new Date()): boolean {
   return (values.weekday === "Wed" || values.weekday === "Sat")
     && minute >= 20 * 60 + 30 && minute < 21 * 60 + 30;
 }
+
+export interface RoomOverride {
+  action: "open" | "close";
+  expiresAt: string;
+}
+
+export type RoomOverrideLookup = (target: string) => Promise<RoomOverride | null>;
+
+export async function isRoomOpenFor(
+  schoolName: string,
+  lookup: RoomOverrideLookup,
+  fallbackOpen: () => boolean,
+  now = new Date()
+): Promise<boolean> {
+  const overrides = [
+    await lookup(`school:${schoolName}`),
+    await lookup("all")
+  ];
+  for (const override of overrides) {
+    if (override && Date.parse(override.expiresAt) > now.getTime()) {
+      return override.action === "open";
+    }
+  }
+  return fallbackOpen();
+}
+
+export function createRoomOverrideCache(lookup: RoomOverrideLookup, ttlMs = 1_000): {
+  get: RoomOverrideLookup;
+  clear: (target?: string) => void;
+} {
+  const cache = new Map<string, { expiresAt: number; value: RoomOverride | null }>();
+  const inFlight = new Map<string, Promise<RoomOverride | null>>();
+  return {
+    async get(target) {
+      const cached = cache.get(target);
+      if (cached && cached.expiresAt > Date.now()) return cached.value;
+      const pending = inFlight.get(target);
+      if (pending) return pending;
+      const request = lookup(target).then((value) => {
+        cache.set(target, { expiresAt: Date.now() + ttlMs, value });
+        return value;
+      }).finally(() => inFlight.delete(target));
+      inFlight.set(target, request);
+      return request;
+    },
+    clear(target) {
+      if (target) cache.delete(target);
+      else cache.clear();
+    }
+  };
+}

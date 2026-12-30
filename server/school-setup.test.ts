@@ -288,4 +288,7 @@ test("migration keeps rotation, attempt, and issuance limits in the transaction 
   assert.match(migration, /SET is_active = false[\s\S]*?school_registration_id = token_row\.registration_id/u);
   assert.match(migration, /INTERVAL '7 days'[\s\S]*?weekly_limit/u);
   assert.match(migration, /INTERVAL '30 days'[\s\S]*?monthly_limit/u);
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\.matti_room_overrides/u);
+  assert.match(migration, /CHECK \(action IN \('open', 'close'\)\)/u);
+  assert.match(migration, /'matti_room_overrides'/u);
 });

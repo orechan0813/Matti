@@ -1,6 +1,18 @@
 // server/join-handler.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
 
+// server/debug-fixture.ts
+var debugFixture = {
+  inviteCode: "DEBUG-MATTI-01",
+  passphrase: "matti-debug-2026",
+  nickname: "\u304A\u308C\u3061\u3083\u3093",
+  part: "Dr",
+  bandName: "\u4EBA\u9593\u30EC\u30B3\u30FC\u30C9",
+  tagline: "sus4\u306E\u30B9\u30C8\u30E9\u30C8\u30AD\u30E3\u30B9\u30BF\u30FC\u30B7\u30FC\u30B5\u30A4\u30C9\u304C\u597D\u304D",
+  avatarColor: "#83b8e3",
+  schoolName: "\u30C6\u30B9\u30C8\u5B66\u6821"
+};
+
 // server/ai.ts
 var apiKey = process.env.OPENAI_API_KEY;
 var baseUrl = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
@@ -215,6 +227,11 @@ async function recordSupabaseSafetyEvent(event) {
   });
   throwIfError(error, "safety event insert");
 }
+async function getRoomOverride(target) {
+  const { data, error } = await getSupabaseAdmin().from("matti_room_overrides").select("action,expires_at").eq("target_key", target).gt("expires_at", (/* @__PURE__ */ new Date()).toISOString()).maybeSingle();
+  throwIfError(error, "room override lookup");
+  return data ? { action: data.action, expiresAt: data.expires_at } : null;
+}
 
 // server/room-hours.ts
 function isWithinRoomHours(date = /* @__PURE__ */ new Date()) {
@@ -229,10 +246,26 @@ function isWithinRoomHours(date = /* @__PURE__ */ new Date()) {
   const minute = Number(values.hour) * 60 + Number(values.minute);
   return (values.weekday === "Wed" || values.weekday === "Sat") && minute >= 20 * 60 + 30 && minute < 21 * 60 + 30;
 }
+async function isRoomOpenFor(schoolName, lookup, fallbackOpen, now = /* @__PURE__ */ new Date()) {
+  const overrides = [
+    await lookup(`school:${schoolName}`),
+    await lookup("all")
+  ];
+  for (const override of overrides) {
+    if (override && Date.parse(override.expiresAt) > now.getTime()) {
+      return override.action === "open";
+    }
+  }
+  return fallbackOpen();
+}
 
 // server/join-handler.ts
 var defaultDependencies = {
-  isRoomOpen: () => process.env.ALWAYS_OPEN === "true" || isWithinRoomHours(),
+  isRoomOpen: (schoolName) => isRoomOpenFor(
+    schoolName,
+    getRoomOverride,
+    () => process.env.ALWAYS_OPEN === "true" || isWithinRoomHours()
+  ),
   isProfileSafe: isMessageSafe,
   recordFilterDetection: async (source, message) => {
     const excerpt = redactSafetyExcerpt(message);
@@ -271,10 +304,6 @@ async function joinHandler(req, res, overrides = {}) {
     res.status(405).json({ error: "POST\u3067\u9001\u4FE1\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
     return;
   }
-  if (!dependencies.isRoomOpen()) {
-    res.status(403).json({ error: "\u304A\u5E97\u306F\u9589\u5E97\u4E2D\u3067\u3059\u3002" });
-    return;
-  }
   const body = parseRequestBody(req.body);
   const {
     inviteCode,
@@ -297,7 +326,8 @@ async function joinHandler(req, res, overrides = {}) {
   const cleanBandName = typeof bandName === "string" ? bandName.trim() : "";
   const cleanTagline = typeof tagline === "string" ? tagline.trim() : "";
   const cleanInviteCode = inviteCode.trim();
-  if (cleanInviteCode.length < 20 || cleanInviteCode.length > 128 || passphrase.length < 16 || passphrase.length > 256) {
+  const isAllowedInviteLength = cleanInviteCode.length >= 20 || cleanInviteCode === debugFixture.inviteCode && process.env.NODE_ENV !== "production";
+  if (!isAllowedInviteLength || cleanInviteCode.length > 128 || passphrase.length < 16 || passphrase.length > 256) {
     res.status(400).json({ error: "\u62DB\u5F85\u30B3\u30FC\u30C9\u307E\u305F\u306F\u5408\u8A00\u8449\u306E\u5F62\u5F0F\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
     return;
   }
@@ -333,13 +363,13 @@ async function joinHandler(req, res, overrides = {}) {
       res.status(403).json({ error: "\u62DB\u5F85\u30B3\u30FC\u30C9\u304C\u7121\u52B9\u304B\u3001\u6709\u52B9\u671F\u9650\u304C\u5207\u308C\u3066\u3044\u307E\u3059\u3002" });
       return;
     }
+    if (!await dependencies.isRoomOpen(invitation.school_name)) {
+      res.status(403).json({ error: "\u304A\u5E97\u306F\u9589\u5E97\u4E2D\u3067\u3059\u3002" });
+      return;
+    }
     const expectedPassphraseHash = invitation.school_registration_id ? await dependencies.getSchoolPassphraseHash(invitation.school_registration_id) : invitation.passphrase_hash;
     if (!expectedPassphraseHash || !dependencies.verifyPassphrase(passphrase, expectedPassphraseHash)) {
       res.status(403).json({ error: "\u90E8\u5185\u5408\u8A00\u8449\u304C\u9055\u3046\u3088\u3046\u3067\u3059\u3002\u78BA\u8A8D\u3057\u3066\u307F\u3066\u304F\u3060\u3055\u3044\u3002" });
-      return;
-    }
-    if (!dependencies.isRoomOpen()) {
-      res.status(403).json({ error: "\u304A\u5E97\u304C\u9589\u5E97\u3057\u307E\u3057\u305F\u3002" });
       return;
     }
     const token = dependencies.createToken();
