@@ -59,9 +59,15 @@ async function request<T>(path: string, token: string, options: RequestInit = {}
       ...options.headers
     }
   });
-  const result = await response.json() as T & { error?: string };
-  if (!response.ok) throw new Error(result.error || "通信に失敗しました。");
+  const result = await response.json().catch(() => ({})) as T & { error?: string };
+  if (!response.ok) throw new ApiRequestError(result.error || "通信に失敗しました。", response.status);
   return result;
+}
+
+class ApiRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
 }
 
 function useRoom(token: string | null, setUser: (user: User | null) => void) {
@@ -76,10 +82,15 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
       const state = await request<RoomState>("/api/state", token);
       setRoom(state);
       setUser(state.currentUser);
-    } catch {
-      localStorage.removeItem("matti-session");
-      localStorage.removeItem("matti-user");
-      setUser(null);
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 401) {
+        localStorage.removeItem("matti-session");
+        localStorage.removeItem("matti-user");
+        setRoom(null);
+        setUser(null);
+      } else {
+        console.error("Room state refresh failed", error);
+      }
     }
   }, [token, setUser]);
 
@@ -91,9 +102,22 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
       return;
     }
     let active = true;
-    const socket = io({ auth: { token } });
+    let pollingTimer: number | undefined;
+    const stopPolling = () => {
+      if (pollingTimer !== undefined) window.clearInterval(pollingTimer);
+      pollingTimer = undefined;
+    };
+    const startPolling = () => {
+      if (!active || pollingTimer !== undefined) return;
+      void refresh();
+      pollingTimer = window.setInterval(() => void refresh(), 5000);
+    };
+    const socket = io({ auth: { token }, reconnection: false });
     socketRef.current = socket;
     void refresh();
+    socket.on("connect", stopPolling);
+    socket.on("connect_error", startPolling);
+    socket.on("disconnect", startPolling);
     socket.on("room:state", (state: RoomState) => {
       if (active) {
         setRoom(state);
@@ -158,6 +182,7 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
     socket.on("table:full", ({ message }: { message: string }) => window.dispatchEvent(new CustomEvent("matti:notice", { detail: message })));
     return () => {
       active = false;
+      stopPolling();
       socket.disconnect();
       socketRef.current = null;
     };
