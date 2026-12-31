@@ -33,6 +33,36 @@ function drawLamp(ctx: CanvasRenderingContext2D, x: number, y: number): void {
   ctx.fillRect(x - 19, y + 12, 38, 6);
 }
 
+function drawGuildDoors(ctx: CanvasRenderingContext2D): void {
+  for (const [x, label] of [[420, "東京の間"], [542, "埼玉の間"]] as const) {
+    ctx.fillStyle = "rgba(36, 20, 17, .45)";
+    ctx.fillRect(x - 4, 53, 96, 132);
+    ctx.fillStyle = "#39251e";
+    ctx.fillRect(x, 58, 88, 125);
+    ctx.fillStyle = "#805137";
+    ctx.fillRect(x + 6, 64, 76, 114);
+    ctx.fillStyle = "#a36d43";
+    ctx.fillRect(x + 12, 70, 64, 102);
+    ctx.fillStyle = "#6d462f";
+    ctx.fillRect(x + 18, 77, 52, 86);
+    ctx.fillStyle = "#98643c";
+    ctx.fillRect(x + 22, 81, 44, 78);
+    ctx.fillStyle = "#3e2a21";
+    ctx.fillRect(x + 55, 119, 5, 6);
+    ctx.fillStyle = "#e3b960";
+    ctx.fillRect(x + 56, 120, 3, 3);
+    ctx.fillStyle = "#39251e";
+    ctx.fillRect(x - 9, 43, 106, 20);
+    ctx.fillStyle = "#d6ad6b";
+    ctx.fillRect(x - 6, 46, 100, 14);
+    ctx.fillStyle = "#4a3022";
+    ctx.font = "bold 11px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(label, x + 44, 57);
+  }
+  ctx.textAlign = "left";
+}
+
 function drawRoomShell(ctx: CanvasRenderingContext2D): void {
   ctx.fillStyle = "#422b25";
   ctx.fillRect(0, 0, 1000, 620);
@@ -83,9 +113,10 @@ function drawRoomShell(ctx: CanvasRenderingContext2D): void {
   }
   ctx.fillStyle = "rgba(255, 207, 123, .11)";
   polygon(ctx, [{ x: 372, y: 206 }, { x: 650, y: 206 }, { x: 930, y: 620 }, { x: 80, y: 620 }], "rgba(255, 207, 123, .045)");
-  drawLamp(ctx, 178, 71);
-  drawLamp(ctx, 555, 59);
-  drawLamp(ctx, 855, 72);
+  drawLamp(ctx, 250, 71);
+  drawLamp(ctx, 655, 59);
+  drawLamp(ctx, 976, 72);
+  drawGuildDoors(ctx);
 }
 
 function fitBoardText(value: string, maxLength: number): string {
@@ -94,23 +125,26 @@ function fitBoardText(value: string, maxLength: number): string {
 }
 
 function drawWallDecor(ctx: CanvasRenderingContext2D, topic: string, latestBoard?: BoardPost): void {
-  // Record window and crate shelves
+  // Album sleeves sit clear of the room caption.
   ctx.fillStyle = "#342924";
-  ctx.fillRect(42, 43, 210, 105);
+  ctx.fillRect(286, 47, 104, 100);
   ctx.fillStyle = "#d8b576";
-  ctx.fillRect(48, 49, 198, 93);
-  ctx.fillStyle = "#243b38";
-  ctx.fillRect(55, 56, 184, 79);
-  ctx.fillStyle = "#e4c992";
-  ctx.fillRect(145, 56, 5, 79);
-  ctx.fillRect(55, 94, 184, 5);
-  ctx.fillStyle = "#9ec0a5";
-  ctx.fillRect(69, 69, 38, 19);
-  ctx.fillRect(167, 107, 52, 16);
-  ctx.fillStyle = "rgba(242, 195, 115, .45)";
-  ctx.fillRect(65, 60, 48, 4);
+  ctx.fillRect(291, 52, 94, 90);
+  for (const [index, color] of ["#b75543", "#50756e", "#d0a552"].entries()) {
+    const x = 297 + index * 29;
+    ctx.fillStyle = "#352923";
+    ctx.fillRect(x, 59, 24, 66);
+    ctx.fillStyle = color;
+    ctx.fillRect(x + 3, 62, 18, 60);
+    ctx.fillStyle = "rgba(255, 224, 169, .68)";
+    ctx.fillRect(x + 6, 68, 12, 2);
+    ctx.fillStyle = "#f0d7a4";
+    ctx.fillRect(x + 10, 87, 4, 4);
+    ctx.fillStyle = "#382921";
+    ctx.fillRect(x + 5, 112, 14, 2);
+  }
   ctx.fillStyle = "#382921";
-  ctx.fillRect(36, 148, 222, 8);
+  ctx.fillRect(281, 145, 114, 7);
 
   // Cork board with hand-written flyers, clickable in CafeCanvas
   ctx.fillStyle = "#372820";
@@ -152,22 +186,24 @@ function drawWallDecor(ctx: CanvasRenderingContext2D, topic: string, latestBoard
   ctx.font = "10px monospace";
   ctx.fillText("近づいてクリックで見る", 749, 157);
 
-  // Wall guitar and framed gig poster
-  ctx.fillStyle = "#48312a";
-  ctx.fillRect(303, 46, 7, 93);
-  ctx.fillRect(292, 55, 29, 5);
-  ctx.fillStyle = "#e0ad5d";
-  ctx.fillRect(298, 77, 18, 35);
-  ctx.fillRect(303, 62, 8, 48);
-  ctx.fillStyle = "#3e2c29";
-  ctx.fillRect(103, 163, 106, 20);
-  ctx.fillStyle = "#b67b50";
-  ctx.fillRect(108, 159, 96, 7);
-  ctx.fillRect(118, 166, 5, 13);
-  ctx.fillRect(188, 166, 5, 13);
-  ctx.fillStyle = "#e2cb9c";
-  ctx.font = "10px monospace";
-  ctx.fillText("RECORDS & COFFEE", 116, 178);
+  // Vintage guitar and amp fill the wall between the album display and doors.
+  ctx.fillStyle = "#332823";
+  ctx.fillRect(372, 71, 7, 70);
+  ctx.fillRect(364, 75, 23, 5);
+  ctx.fillStyle = "#c17a43";
+  ctx.fillRect(368, 99, 17, 26);
+  ctx.fillRect(373, 83, 7, 36);
+  ctx.fillStyle = "#e2c38c";
+  ctx.fillRect(370, 102, 3, 19);
+  ctx.fillRect(376, 102, 3, 19);
+  ctx.fillStyle = "#362823";
+  ctx.fillRect(397, 131, 20, 18);
+  ctx.fillStyle = "#98704c";
+  ctx.fillRect(399, 133, 16, 13);
+  ctx.fillStyle = "#302725";
+  ctx.fillRect(402, 136, 10, 8);
+  ctx.fillStyle = "#e8bb61";
+  ctx.fillRect(412, 134, 2, 2);
 }
 
 function drawPlant(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number): void {
@@ -191,21 +227,43 @@ function drawPlant(ctx: CanvasRenderingContext2D, x: number, y: number, scale: n
 function drawRecordCabinet(ctx: CanvasRenderingContext2D): void {
   const point = roomToCanvas({ x: 15, y: 19 }, 1000, 620);
   ctx.fillStyle = "rgba(43, 24, 21, .46)";
-  ctx.fillRect(point.x - 39, point.y + 4, 82, 9);
+  ctx.fillRect(point.x - 48, point.y + 7, 100, 9);
   ctx.fillStyle = "#51352a";
-  ctx.fillRect(point.x - 35, point.y - 36, 72, 39);
+  ctx.fillRect(point.x - 42, point.y - 43, 86, 45);
   ctx.fillStyle = "#a56b43";
-  ctx.fillRect(point.x - 31, point.y - 33, 64, 32);
+  ctx.fillRect(point.x - 38, point.y - 40, 78, 38);
   ctx.fillStyle = "#3e2d27";
-  ctx.fillRect(point.x - 28, point.y - 28, 58, 24);
+  ctx.fillRect(point.x - 34, point.y - 35, 70, 28);
   for (let record = 0; record < 7; record++) {
     ctx.fillStyle = ["#d59b5b", "#77917a", "#c77456", "#d8c28e"][record % 4];
-    ctx.fillRect(point.x - 24 + record * 8, point.y - 27, 5, 20);
+    ctx.fillRect(point.x - 30 + record * 9, point.y - 34, 6, 22);
     ctx.fillStyle = "rgba(255, 232, 179, .48)";
-    ctx.fillRect(point.x - 23 + record * 8, point.y - 25, 2, 13);
+    ctx.fillRect(point.x - 29 + record * 9, point.y - 32, 2, 13);
   }
   ctx.fillStyle = "#dfbc81";
-  ctx.fillRect(point.x - 25, point.y - 1, 49, 3);
+  ctx.fillRect(point.x - 39, point.y - 4, 80, 5);
+  ctx.fillStyle = "#4b3025";
+  ctx.fillRect(point.x - 46, point.y + 1, 95, 10);
+  ctx.fillStyle = "#bb8051";
+  ctx.fillRect(point.x - 46, point.y + 1, 95, 3);
+  ctx.fillStyle = "#332823";
+  ctx.fillRect(point.x + 14, point.y - 26, 19, 20);
+  ctx.fillStyle = "#b2804b";
+  ctx.fillRect(point.x + 17, point.y - 23, 13, 14);
+  ctx.fillStyle = "#352b25";
+  ctx.fillRect(point.x + 19, point.y - 20, 9, 10);
+  ctx.fillStyle = "#e7bb67";
+  ctx.fillRect(point.x + 21, point.y - 24, 2, 2);
+  ctx.fillStyle = "#edc694";
+  ctx.fillRect(point.x - 10, point.y - 25, 8, 8);
+  ctx.fillStyle = "#4b3329";
+  ctx.fillRect(point.x - 12, point.y - 28, 12, 4);
+  ctx.fillStyle = "#6b4937";
+  ctx.fillRect(point.x - 13, point.y - 16, 14, 10);
+  ctx.fillStyle = "#d2ab78";
+  ctx.fillRect(point.x - 9, point.y - 23, 2, 2);
+  drawStool(ctx, { x: point.x - 31, y: point.y + 24 }, .28);
+  drawStool(ctx, { x: point.x + 30, y: point.y + 24 }, .28);
 }
 
 function drawDrumCorner(ctx: CanvasRenderingContext2D): void {
@@ -255,11 +313,14 @@ function drawRug(ctx: CanvasRenderingContext2D, x: number, y: number, scale: num
     { x: x - 45 * scale, y: y - 15 * scale },
     { x: x + 47 * scale, y: y - 15 * scale },
     { x: x + 66 * scale, y: y + 16 * scale }
-  ], "#68423a");
-  ctx.fillStyle = "#b57b54";
-  ctx.fillRect(x - 52 * scale, y - 5 * scale, 104 * scale, 3 * scale);
-  ctx.fillStyle = "#d19c66";
-  ctx.fillRect(x - 42 * scale, y + 7 * scale, 84 * scale, 2 * scale);
+  ], "#71302f");
+  ctx.fillStyle = "#a64c40";
+  ctx.fillRect(x - 52 * scale, y - 8 * scale, 104 * scale, 3 * scale);
+  ctx.fillStyle = "#d4a25f";
+  ctx.fillRect(x - 45 * scale, y + 8 * scale, 90 * scale, 2 * scale);
+  ctx.fillStyle = "rgba(235, 190, 112, .45)";
+  ctx.fillRect(x - 39 * scale, y - 1 * scale, 3 * scale, 3 * scale);
+  ctx.fillRect(x + 36 * scale, y - 1 * scale, 3 * scale, 3 * scale);
 }
 
 function drawStool(ctx: CanvasRenderingContext2D, point: RoomPoint, depth: number): void {
@@ -269,10 +330,12 @@ function drawStool(ctx: CanvasRenderingContext2D, point: RoomPoint, depth: numbe
   ctx.fillStyle = "#49332a";
   ctx.fillRect(point.x - 7 * scale, point.y - 8 * scale, 4 * scale, 13 * scale);
   ctx.fillRect(point.x + 4 * scale, point.y - 8 * scale, 4 * scale, 13 * scale);
+  ctx.fillStyle = "#80523a";
+  ctx.fillRect(point.x - 9 * scale, point.y - 15 * scale, 19 * scale, 4 * scale);
   ctx.fillStyle = "#70422f";
-  ctx.fillRect(point.x - 11 * scale, point.y - 13 * scale, 23 * scale, 7 * scale);
+  ctx.fillRect(point.x - 11 * scale, point.y - 12 * scale, 23 * scale, 7 * scale);
   ctx.fillStyle = "#bd8051";
-  ctx.fillRect(point.x - 8 * scale, point.y - 12 * scale, 17 * scale, 3 * scale);
+  ctx.fillRect(point.x - 8 * scale, point.y - 11 * scale, 17 * scale, 3 * scale);
 }
 
 function drawTable(ctx: CanvasRenderingContext2D, table: CafeTable): void {
@@ -281,8 +344,8 @@ function drawTable(ctx: CanvasRenderingContext2D, table: CafeTable): void {
   const scale = .72 + depth * .34;
   drawRug(ctx, center.x, center.y, scale);
   for (const offset of [
-    { x: -8, y: 3 }, { x: 8, y: 3 }, { x: -6, y: -4 },
-    { x: 6, y: -4 }, { x: -15, y: 0 }, { x: 15, y: 0 }
+    { x: -8, y: 7 }, { x: 8, y: 7 }, { x: -8, y: -7 },
+    { x: 8, y: -7 }, { x: -16, y: 0 }, { x: 16, y: 0 }
   ]) {
     const stool = roomToCanvas({ x: table.x + offset.x, y: table.y + offset.y }, 1000, 620);
     drawStool(ctx, stool, depth);
@@ -314,7 +377,7 @@ function drawTable(ctx: CanvasRenderingContext2D, table: CafeTable): void {
   ctx.fillStyle = "#efe2bf";
   ctx.font = `bold ${Math.max(9, 10 * scale)}px monospace`;
   ctx.textAlign = "center";
-  ctx.fillText(table.name, center.x, center.y - 12 * scale);
+  ctx.fillText(table.name, center.x, center.y - 32 * scale);
 
   ctx.fillStyle = "#f1dfba";
   ctx.fillRect(center.x + 19 * scale, center.y - 21 * scale, 7 * scale, 9 * scale);
@@ -322,6 +385,18 @@ function drawTable(ctx: CanvasRenderingContext2D, table: CafeTable): void {
   ctx.fillRect(center.x + 20 * scale, center.y - 23 * scale, 5 * scale, 3 * scale);
   ctx.fillStyle = "#dfa65e";
   ctx.fillRect(center.x + 21 * scale, center.y - 20 * scale, 3 * scale, 4 * scale);
+  const cardGlow = ctx.createRadialGradient(center.x, center.y - 18 * scale, 2, center.x, center.y - 18 * scale, 36 * scale);
+  cardGlow.addColorStop(0, "rgba(255, 218, 125, .32)");
+  cardGlow.addColorStop(1, "rgba(255, 193, 91, 0)");
+  ctx.fillStyle = cardGlow;
+  ctx.fillRect(center.x - 38 * scale, center.y - 53 * scale, 76 * scale, 72 * scale);
+  ctx.fillStyle = "#f4e3b9";
+  ctx.fillRect(center.x - 12 * scale, center.y - 23 * scale, 24 * scale, 13 * scale);
+  ctx.fillStyle = "#a7513e";
+  ctx.fillRect(center.x - 9 * scale, center.y - 20 * scale, 18 * scale, 2 * scale);
+  ctx.fillStyle = "#70422f";
+  ctx.font = `bold ${Math.max(5, 5 * scale)}px monospace`;
+  ctx.fillText("お題・2択", center.x, center.y - 13 * scale);
   ctx.textAlign = "left";
 }
 

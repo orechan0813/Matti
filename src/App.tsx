@@ -413,16 +413,15 @@ function CafeCanvas({ position, tables, boards, user, players, sittingTableId, o
     if (nearby && Math.hypot((nearby.x - position.x) * 1.1, nearby.y - position.y) < 16) onTableClick(nearby);
   }
 
-  return <canvas ref={canvasRef} className="cafe-canvas" width={1000} height={620} onClick={clickMap} aria-label="木の壁と床が見える千葉の間。掲示板を選ぶと内容を表示します。" />;
+  return <canvas ref={canvasRef} className="cafe-canvas" width={1000} height={620} onClick={clickMap} aria-label="暖色の音楽酒場、千葉の間。テーブルや掲示板を選んで交流できます。" />;
 }
 
-function ChatPanel({ table, messages, user, token, socket, onClose, onSittingChange, refresh }: {
+function ChatPanel({ table, messages, user, token, socket, sitting, onClose, onSittingChange, refresh }: {
   table: CafeTable; messages: ChatMessage[]; user: User; token: string; socket: Socket | null;
-  onClose: () => void; onSittingChange: (sitting: boolean) => void; refresh: () => void;
+  sitting: boolean; onClose: () => void; onSittingChange: (sitting: boolean) => void; refresh: () => void;
 }) {
   const [text, setText] = useState("");
   const [notice, setNotice] = useState("");
-  const [sitting, setSitting] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -494,7 +493,6 @@ function ChatPanel({ table, messages, user, token, socket, onClose, onSittingCha
       : <>🃏 お題カード <b>{table.poll.question}</b><span>気軽にひとことどうぞ</span></>}</div>
     <button className={`sit-button ${sitting ? "is-sitting" : ""}`} onClick={() => {
       const next = !sitting;
-      setSitting(next);
       onSittingChange(next);
       socket?.emit("table:sit", table.id, next);
     }}>{sitting ? "席を立つ" : "椅子に座る"}　{!sitting && "🪑"}</button>
@@ -1087,9 +1085,11 @@ function MattiApp() {
 
   const isStaff = user.role === "moderator" || user.role === "admin";
   const currentTable = selectedTable;
+  const nearbyTable = room?.tables.find((table) => Math.hypot((table.x - position.x) * 1.1, table.y - position.y) < 13) || null;
   const nearBoard = Math.hypot((position.x - 83) * 1.1, position.y - 14) < 12;
   return <main className="app-shell">
     <div className="watermark" aria-hidden="true">{Array.from({ length: 10 }, (_, index) => <span key={index}>{user.schoolName}　{user.id}</span>)}</div>
+    <div className="orientation-overlay" role="status"><span aria-hidden="true">▱</span><strong>画面を横向きにしてください</strong><small>横画面にすると、部室を広く楽しめます</small></div>
     <header className="topbar">
       <a className="wordmark" onClick={() => navigate("cafe")}><span className="mini-logo">M</span> Matti <small>CHIBA ROOM</small></a>
       <nav className="top-nav">
@@ -1106,7 +1106,7 @@ function MattiApp() {
 
     {screen === "cafe" && <div className="cafe-layout">
       <div className="cafe-stage">
-        <div className="room-caption"><span className="eyebrow">RETRO DOT CAFE</span><h1>千葉の間</h1><p>{room?.open ? "営業中 · 音楽好きとゆるくつながろう" : "ただいま閉店中 · 水曜・土曜 20:30〜21:30"}</p></div>
+        <div className="room-caption"><span className="eyebrow">RETRO MUSIC TAVERN</span><h1>千葉の間</h1><p>{room?.open ? "営業中 · 音楽好きとゆるくつながろう" : "ただいま閉店中 · 水曜・土曜 20:30〜21:30"}</p></div>
         {room?.closedByAdmin && <div className="closed-overlay">運営の判断で一時閉室しています</div>}
         <CafeCanvas position={position} tables={room?.tables || []} boards={room?.boards || []} user={user} players={Object.values(players).filter((player) => player.id !== user.id)} sittingTableId={sittingTableId} onViewBoard={() => navigate("board")} onTableClick={(table) => {
           if (room?.open) setSelectedId(table.id);
@@ -1125,9 +1125,28 @@ function MattiApp() {
           onPointerUp={stopMoving} onPointerCancel={stopMoving} onLostPointerCapture={stopMoving}
           aria-label="移動ジョイスティック"><span style={{ transform: `translate(${joystick.x * 20}px, ${joystick.y * 20}px)` }} /></button>}
         <div className="move-hint">WASD / 矢印キー で移動</div>
+        {room?.open && <div className="mobile-action-dock">
+          <div className="mobile-sub-actions">
+            <button type="button" disabled={!nearbyTable} onClick={() => {
+              if (nearbyTable) setSelectedId(nearbyTable.id);
+            }} aria-label="2択アンケートを開く"><span aria-hidden="true">◆</span><small>2択</small></button>
+            <button type="button" onClick={() => navigate("cards")} aria-label="部活名刺を見る"><span aria-hidden="true">▤</span><small>名刺</small></button>
+          </div>
+          <button type="button" className="mobile-main-action" disabled={!nearBoard && !nearbyTable} onClick={() => {
+            if (nearBoard) {
+              navigate("board");
+            } else if (currentTable) {
+              const nextSitting = sittingTableId !== currentTable.id;
+              setSittingTableId(nextSitting ? currentTable.id : null);
+              socket.current?.emit("table:sit", currentTable.id, nextSitting);
+            } else if (nearbyTable) {
+              setSelectedId(nearbyTable.id);
+            }
+          }}>{nearBoard ? "黒板を見る" : currentTable ? sittingTableId === currentTable.id ? "席を立つ" : "座る" : nearbyTable ? "話す" : "アクション"}</button>
+        </div>}
         {nearBoard && room?.open && <button className="nearby-prompt board-prompt" onClick={() => navigate("board")}>掲示板を見る</button>}
         {currentTable && room?.open && <button className="nearby-prompt" onClick={() => setSelectedId(currentTable.id)}>💬 {currentTable.name}の会話に参加</button>}
-        {currentTable && room?.open && <ChatPanel table={currentTable} messages={messages[currentTable.id] || []} user={user} token={token} socket={socket.current} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} onClose={() => {
+        {currentTable && room?.open && <ChatPanel table={currentTable} messages={messages[currentTable.id] || []} user={user} token={token} socket={socket.current} sitting={sittingTableId === currentTable.id} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} onClose={() => {
           dismissedTable.current = currentTable.id;
           setSelectedId(null); setSittingTableId(null); socket.current?.emit("table:leave");
         }} onSittingChange={(sitting) => setSittingTableId(sitting ? currentTable.id : null)} />}
