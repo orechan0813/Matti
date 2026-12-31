@@ -1,6 +1,5 @@
 // server/store.ts
 import { createHash, randomUUID } from "node:crypto";
-var boardPosts = [];
 var alwaysOpen = process.env.ALWAYS_OPEN === "true";
 var tables = [
   { id: "table-1", name: "\u7A93\u304E\u308F", x: 27, y: 34, currentTopic: null, lastTopicAt: 0, messagesSinceTopic: 0, messages: [], poll: { question: "\u30A8\u30D5\u30A7\u30AF\u30BF\u30FC\u6D3E\uFF1F\u30DE\u30EB\u30C1\u6D3E\uFF1F", options: ["\u5358\u4F53\u6D3E", "\u30DE\u30EB\u30C1\u6D3E"], votes: /* @__PURE__ */ new Map() } },
@@ -9,13 +8,6 @@ var tables = [
 ];
 function hash(value) {
   return createHash("sha256").update(value).digest("hex");
-}
-function activeBoards() {
-  const time = Date.now();
-  for (let i = boardPosts.length - 1; i >= 0; i--) {
-    if (Date.parse(boardPosts[i].expiresAt) <= time) boardPosts.splice(i, 1);
-  }
-  return [...boardPosts].reverse();
 }
 
 // server/supabase.ts
@@ -59,7 +51,11 @@ function toUser(profile) {
     avatarColor,
     avatarId: isAvatarId(profile.avatar_sprite) ? profile.avatar_sprite : profile.part === "Gt" || profile.part === "Ba" ? "boy_guitar" : "boy_plain",
     fiscalYear: profile.fiscal_year,
-    role
+    role,
+    activityArea: profile.activity_area || "",
+    officialInstagram: profile.official_instagram_url || "",
+    officialX: profile.official_x_url || "",
+    officialYouTube: profile.official_youtube_url || ""
   };
 }
 function throwIfError(error, operation) {
@@ -73,8 +69,13 @@ async function validateSupabaseSession(tokenHash) {
   const row = Array.isArray(data) ? data[0] : data;
   return row ? toUser(row) : null;
 }
-async function getSupabaseProfiles() {
-  const { data, error } = await getSupabaseAdmin().from("matti_profiles").select("user_id,nickname,avatar,avatar_sprite,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id");
+async function getSupabaseProfiles(userIds) {
+  let query = getSupabaseAdmin().from("matti_profiles").select("user_id,nickname,avatar,avatar_sprite,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id,activity_area,official_instagram_url,official_x_url,official_youtube_url");
+  if (userIds) {
+    if (!userIds.length) return [];
+    query = query.in("user_id", userIds);
+  }
+  const { data, error } = await query;
   throwIfError(error, "profile list");
   return (data || []).map((profile) => toUser(profile));
 }
@@ -103,6 +104,24 @@ async function getSupabaseReports() {
 async function getSupabaseTopics() {
   const { data, error } = await getSupabaseAdmin().from("matti_tables").select("id,current_topic,topic_updated_at");
   throwIfError(error, "table topic load");
+  return data || [];
+}
+async function getSupabaseBoardPosts() {
+  const { data, error } = await getSupabaseAdmin().from("matti_board_posts").select("id,band_name,school_name,part,body,created_at,expires_at").gt("expires_at", (/* @__PURE__ */ new Date()).toISOString()).order("created_at", { ascending: false }).limit(100);
+  throwIfError(error, "board list");
+  return (data || []).map((row) => ({
+    id: row.id,
+    bandName: row.band_name,
+    schoolName: row.school_name,
+    part: row.part,
+    body: row.body,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at
+  }));
+}
+async function getSupabasePollVotes() {
+  const { data, error } = await getSupabaseAdmin().from("matti_poll_votes").select("table_id,user_id,choice");
+  throwIfError(error, "poll vote list");
   return data || [];
 }
 async function getRoomOverride(target) {
@@ -145,6 +164,8 @@ var defaultDependencies = {
   getReports: getSupabaseReports,
   getMutedProfiles: getSupabaseMutedProfiles,
   getTopics: getSupabaseTopics,
+  getBoards: getSupabaseBoardPosts,
+  getPollVotes: getSupabasePollVotes,
   isRoomOpen: (schoolName) => isRoomOpenFor(
     schoolName,
     getRoomOverride,
@@ -156,9 +177,11 @@ function authorizationToken(headers) {
   const value = Array.isArray(authorization) ? authorization[0] : authorization;
   return value?.match(/^Bearer\s+(.+)$/iu)?.[1];
 }
-function createRoomState(user, profiles, reports, mutedProfiles, topics, open, alwaysOpen2, contactUrl) {
+function createRoomState(user, profiles, reports, mutedProfiles, topics, open, alwaysOpen2, contactUrl, boards, pollVotes) {
   const topicById = new Map(topics.map((topic) => [topic.id, topic]));
   const mutedUntilById = new Map(mutedProfiles.map((mute) => [mute.userId, mute.mutedUntil]));
+  const votesByTable = /* @__PURE__ */ new Map();
+  for (const vote of pollVotes) votesByTable.set(vote.table_id, [...votesByTable.get(vote.table_id) || [], vote]);
   return {
     currentUser: user,
     open,
@@ -166,7 +189,6 @@ function createRoomState(user, profiles, reports, mutedProfiles, topics, open, a
     closedByAdmin: false,
     message: "\u5343\u8449\u306E\u9593",
     tables: tables.map((table) => {
-      const votes = [...table.poll.votes.values()];
       const persistedTopic = topicById.get(table.id);
       return {
         id: table.id,
@@ -177,23 +199,30 @@ function createRoomState(user, profiles, reports, mutedProfiles, topics, open, a
         poll: {
           question: table.poll.question,
           options: table.poll.options,
-          votes: [votes.filter((vote) => vote === 0).length, votes.filter((vote) => vote === 1).length],
-          voted: table.poll.votes.get(user.id)
+          votes: [
+            (votesByTable.get(table.id) || []).filter((vote) => vote.choice === 0).length,
+            (votesByTable.get(table.id) || []).filter((vote) => vote.choice === 1).length
+          ],
+          voted: (votesByTable.get(table.id) || []).find((vote) => vote.user_id === user.id)?.choice
         }
       };
     }),
-    boards: activeBoards(),
+    boards,
     reports: user.role === "member" ? [] : reports,
     mutedUsers: user.role === "admin" ? profiles.flatMap((profile) => {
       const mutedUntil = mutedUntilById.get(profile.id);
       return mutedUntil && mutedUntil > Date.now() ? [{ id: profile.id, nickname: profile.nickname, mutedUntil: new Date(mutedUntil).toISOString() }] : [];
     }) : [],
-    members: profiles.map(({ id, schoolName, bandName, part, tagline }) => ({
+    members: profiles.map(({ id, schoolName, bandName, part, tagline, activityArea, officialInstagram, officialX, officialYouTube }) => ({
       id,
       schoolName,
       bandName,
       part,
-      tagline
+      tagline,
+      activityArea,
+      officialInstagram,
+      officialX,
+      officialYouTube
     })),
     usersOnline: 0,
     contactUrl
@@ -217,12 +246,14 @@ async function roomStateHandler(request, response, overrides = {}) {
       response.status(401).json({ error: "\u3082\u3046\u4E00\u5EA6\u62DB\u5F85\u8A8D\u8A3C\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
       return;
     }
-    const [profiles, reports, mutedProfiles, topics, open] = await Promise.all([
+    const [profiles, reports, mutedProfiles, topics, open, boards, pollVotes] = await Promise.all([
       dependencies.getProfiles(),
       user.role === "member" ? Promise.resolve([]) : dependencies.getReports(),
       user.role === "admin" ? dependencies.getMutedProfiles() : Promise.resolve([]),
       dependencies.getTopics(),
-      dependencies.isRoomOpen(user.schoolName)
+      dependencies.isRoomOpen(user.schoolName),
+      dependencies.getBoards(),
+      dependencies.getPollVotes()
     ]);
     response.status(200).json(createRoomState(
       user,
@@ -232,7 +263,9 @@ async function roomStateHandler(request, response, overrides = {}) {
       topics,
       open,
       dependencies.environment.ALWAYS_OPEN === "true",
-      dependencies.environment.OFFICIAL_CONTACT_URL || ""
+      dependencies.environment.OFFICIAL_CONTACT_URL || "",
+      boards,
+      pollVotes
     ));
   } catch (error) {
     console.error("Vercel room state load failed", error);

@@ -250,28 +250,6 @@ function drawRecordCabinet(ctx: CanvasRenderingContext2D, assets: RoomAssets): v
   drawStoolImage(ctx, assets.stool, { x: point.x + 30, y: point.y + 24 }, 42, 42);
 }
 
-function drawDrumCorner(ctx: CanvasRenderingContext2D): void {
-  const point = roomToCanvas({ x: 13, y: 78 }, 1000, 620);
-  const scale = .68 + point.y / 620 * .22;
-  ctx.fillStyle = "rgba(41, 24, 22, .45)";
-  ctx.fillRect(point.x - 43 * scale, point.y + 4, 102 * scale, 9 * scale);
-  ctx.fillStyle = "#3a302a";
-  ctx.fillRect(point.x - 35 * scale, point.y - 42 * scale, 72 * scale, 42 * scale);
-  ctx.fillStyle = "#b86c45";
-  ctx.fillRect(point.x - 31 * scale, point.y - 38 * scale, 64 * scale, 34 * scale);
-  ctx.fillStyle = "#e4c99b";
-  ctx.fillRect(point.x - 27 * scale, point.y - 34 * scale, 56 * scale, 26 * scale);
-  ctx.fillStyle = "#6b4236";
-  ctx.fillRect(point.x - 43 * scale, point.y - 53 * scale, 24 * scale, 21 * scale);
-  ctx.fillRect(point.x + 14 * scale, point.y - 59 * scale, 28 * scale, 27 * scale);
-  ctx.fillStyle = "#d5ad72";
-  ctx.fillRect(point.x - 39 * scale, point.y - 57 * scale, 16 * scale, 6 * scale);
-  ctx.fillRect(point.x + 19 * scale, point.y - 63 * scale, 18 * scale, 6 * scale);
-  ctx.fillStyle = "#d6b47b";
-  ctx.fillRect(point.x - 8 * scale, point.y - 69 * scale, 3 * scale, 29 * scale);
-  ctx.fillRect(point.x + 2 * scale, point.y - 69 * scale, 3 * scale, 29 * scale);
-}
-
 function drawAmp(ctx: CanvasRenderingContext2D): void {
   const point = roomToCanvas({ x: 87, y: 76 }, 1000, 620);
   const scale = .72 + point.y / 620 * .23;
@@ -289,6 +267,38 @@ function drawAmp(ctx: CanvasRenderingContext2D): void {
   }
   ctx.fillStyle = "#f0bf61";
   ctx.fillRect(point.x + 14 * scale, point.y - 50 * scale, 4 * scale, 4 * scale);
+}
+
+function drawBarrel(ctx: CanvasRenderingContext2D, point: RoomPoint, scale: number): void {
+  ctx.fillStyle = "rgba(37, 22, 22, .45)";
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y + 3 * scale, 29 * scale, 8 * scale, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#493026";
+  ctx.fillRect(point.x - 25 * scale, point.y - 42 * scale, 50 * scale, 44 * scale);
+  ctx.fillStyle = "#875433";
+  ctx.fillRect(point.x - 21 * scale, point.y - 40 * scale, 42 * scale, 37 * scale);
+  ctx.fillStyle = "#b47a49";
+  ctx.fillRect(point.x - 13 * scale, point.y - 39 * scale, 4 * scale, 35 * scale);
+  ctx.fillRect(point.x + 9 * scale, point.y - 39 * scale, 4 * scale, 35 * scale);
+  ctx.fillStyle = "#c39a63";
+  ctx.fillRect(point.x - 24 * scale, point.y - 34 * scale, 48 * scale, 4 * scale);
+  ctx.fillRect(point.x - 24 * scale, point.y - 10 * scale, 48 * scale, 4 * scale);
+  ctx.fillStyle = "#62402e";
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y - 41 * scale, 24 * scale, 7 * scale, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#a36b40";
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y - 42 * scale, 19 * scale, 5 * scale, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawTavernCorner(ctx: CanvasRenderingContext2D): void {
+  const point = roomToCanvas({ x: 13, y: 78 }, 1000, 620);
+  const scale = .8 + point.y / 620 * .18;
+  drawBarrel(ctx, { x: point.x - 12, y: point.y }, scale);
+  drawPlant(ctx, point.x + 43 * scale, point.y + 2, .56 * scale);
 }
 
 function drawRug(ctx: CanvasRenderingContext2D, x: number, y: number): void {
@@ -343,7 +353,7 @@ function drawTable(ctx: CanvasRenderingContext2D, table: CafeTable, assets: Room
   ctx.fillText("お題・2択", center.x, center.y - 9);
   ctx.fillStyle = "#efe2bf";
   ctx.font = "bold 10px monospace";
-  ctx.fillText(table.name, center.x, center.y - 31);
+  ctx.fillText(table.name, center.x, center.y - 40);
   ctx.textAlign = "left";
 }
 
@@ -355,12 +365,49 @@ function drawAvatar(
   animationFrame: number
 ): void {
   const sittingTable = avatar.sittingTableId ? tables.find((table) => table.id === avatar.sittingTableId) : undefined;
-  const logical = sittingTable ? { x: sittingTable.x, y: sittingTable.y + 8 } : avatar;
+  const logical = sittingTable
+    ? { x: sittingTable.x + (avatar.x < sittingTable.x ? -8 : 8), y: sittingTable.y + 8 }
+    : avatar;
   const point = roomToCanvas(logical, 1000, 620);
   ctx.fillStyle = "rgba(42, 22, 20, .38)";
   ctx.beginPath();
   ctx.ellipse(point.x, point.y - 3, 14, 5, 0, 0, Math.PI * 2);
   ctx.fill();
+
+  if (sittingTable) {
+    const guitar = avatar.avatarId.endsWith("_guitar");
+    const female = avatar.avatarId.startsWith("girl_");
+    const facesRight = avatar.x <= sittingTable.x;
+    const sheet = guitar ? assets.sitting.guitar : assets.sitting.plain;
+    const halfWidth = sheet.width / 2;
+    const sourceX = female ? halfWidth : 0;
+    const flip = female === facesRight;
+    const width = 64;
+    const height = 64;
+    ctx.save();
+    if (flip) {
+      ctx.translate(point.x, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(
+      sheet,
+      sourceX,
+      0,
+      halfWidth,
+      sheet.height,
+      (flip ? -width / 2 : point.x - width / 2),
+      point.y - height,
+      width,
+      height
+    );
+    ctx.restore();
+    ctx.fillStyle = "#fff0cf";
+    ctx.font = "bold 10px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(avatar.nickname, point.x, point.y - height - 3);
+    ctx.textAlign = "left";
+    return;
+  }
 
   const image = assets.avatars[avatar.avatarId];
   const cellWidth = image.width / 3;
@@ -416,7 +463,7 @@ export function drawCafeRoom(
   drawWallDecor(ctx, currentTopic, boards[0]);
   drawRecordCabinet(ctx, assets);
   drawPlant(ctx, 854, 224, .78);
-  drawDrumCorner(ctx);
+  drawTavernCorner(ctx);
   drawAmp(ctx);
 
   const avatars: RoomAvatar[] = [

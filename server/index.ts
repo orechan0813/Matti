@@ -13,7 +13,6 @@ import { loginHandler } from "./login-handler.ts";
 import { createRoomOverrideCache, isRoomOpenFor, isWithinRoomHours } from "./room-hours.ts";
 import {
   activeBoards,
-  addBoardPost,
   addReport,
   alwaysOpen,
   clearDailyChatState,
@@ -33,6 +32,7 @@ import {
 } from "./school-registration.ts";
 import { approveSchoolRegistrationAndNotify, schoolSetupHandler } from "./school-setup.ts";
 import { canMuteTarget, isNearPoint, roomActionDenial } from "./policy.ts";
+import { boardHandler, chatHandler, presenceHandler, profileHandler, voteHandler } from "./community-api.ts";
 import {
   clearSupabaseDailyChatState,
   createPassphraseHash,
@@ -42,6 +42,7 @@ import {
   getMutedUntil,
   getSupabaseProfile,
   getSupabaseMutedProfiles,
+  getSupabasePollVotes,
   getSupabaseProfiles,
   getSupabaseReports,
   getSupabaseSafetyEvents,
@@ -301,8 +302,8 @@ async function stateFor(user: User) {
         ? [{ id, nickname: mutedUser.nickname, mutedUntil: new Date(mute.until).toISOString() }]
         : [];
     }) : [],
-    members: [...users.values()].map(({ id, schoolName, bandName, part, tagline }) => ({
-      id, schoolName, bandName, part, tagline
+    members: [...users.values()].map(({ id, schoolName, bandName, part, tagline, activityArea, officialInstagram, officialX, officialYouTube }) => ({
+      id, schoolName, bandName, part, tagline, activityArea, officialInstagram, officialX, officialYouTube
     })),
     usersOnline: socketUsers.size,
     contactUrl: process.env.OFFICIAL_CONTACT_URL || ""
@@ -336,6 +337,17 @@ function ejectUserFromTables(userId: string): void {
 }
 
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
+
+app.get("/api/chat", (req, res) => chatHandler(req, res));
+app.post("/api/chat", (req, res) => chatHandler(req, res));
+app.get("/api/board", (req, res) => boardHandler(req, res));
+app.post("/api/board", (req, res) => boardHandler(req, res));
+app.get("/api/boards", (req, res) => boardHandler(req, res));
+app.post("/api/boards", (req, res) => boardHandler(req, res));
+app.get("/api/presence", (req, res) => presenceHandler(req, res));
+app.post("/api/presence", (req, res) => presenceHandler(req, res));
+app.post("/api/profile", (req, res) => profileHandler(req, res));
+app.post("/api/vote", (req, res) => voteHandler(req, res));
 
 app.post("/api/admin-room-override", (req, res) => adminRoomOverrideHandler(req, res, {
   onUpdated: () => {
@@ -373,11 +385,12 @@ app.post("/api/logout", requireUser, async (req: AuthenticatedRequest, res) => {
 
 app.get("/api/state", requireUser, async (req: AuthenticatedRequest, res) => {
   try {
-    const [profiles, activeReports, mutedProfiles, persistedTopics] = await Promise.all([
+    const [profiles, activeReports, mutedProfiles, persistedTopics, persistedVotes] = await Promise.all([
       getSupabaseProfiles(),
       getSupabaseReports(),
       getSupabaseMutedProfiles(),
-      getSupabaseTopics()
+      getSupabaseTopics(),
+      getSupabasePollVotes()
     ]);
     users.clear();
     for (const profile of profiles) users.set(profile.id, profile);
@@ -391,6 +404,10 @@ app.get("/api/state", requireUser, async (req: AuthenticatedRequest, res) => {
       if (!table) continue;
       table.currentTopic = persistedTopic.current_topic;
       table.lastTopicAt = persistedTopic.topic_updated_at ? Date.parse(persistedTopic.topic_updated_at) : 0;
+    }
+    for (const table of tables) table.poll.votes.clear();
+    for (const persistedVote of persistedVotes) {
+      tables.find((table) => table.id === persistedVote.table_id)?.poll.votes.set(persistedVote.user_id, persistedVote.choice);
     }
     res.json(await stateFor(req.user!));
   } catch (error) {
@@ -566,57 +583,9 @@ app.get("/api/advisor/activity", requireUser, async (req: AuthenticatedRequest, 
   }
 });
 
-app.post("/api/tables/:tableId/vote", requireUser, async (req: AuthenticatedRequest, res) => {
-  const table = tables.find((candidate) => candidate.id === req.params.tableId);
-  const choice = Number(req.body?.choice);
-  if (!table || (choice !== 0 && choice !== 1)) {
-    res.status(400).json({ error: "投票内容を確認してください。" });
-    return;
-  }
-  if (!await requireRoomAction(req.user!, req.authToken!, res, table, "投票対象テーブル")) return;
-  table.poll.votes.set(req.user!.id, choice);
-  const state = await stateFor(req.user!);
-  broadcastState();
-  res.json({ ok: true, tables: state.tables });
-});
-
-app.post("/api/boards", requireUser, async (req: AuthenticatedRequest, res) => {
-  const bandName = typeof req.body?.bandName === "string" ? req.body.bandName.trim() : "";
-  const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
-  if (!bandName || !body || bandName.length > 40 || body.length > 180) {
-    res.status(400).json({ error: "バンド名と募集内容を入力してください（内容は180文字まで）。" });
-    return;
-  }
-  if (!await requireRoomAction(req.user!, req.authToken!, res, { x: 84, y: 14 }, "黒板")) return;
-  let postSafe: boolean;
-  try {
-    postSafe = await isMessageSafe(`${bandName} ${body}`);
-  } catch (error) {
-    console.error("Board safety check failed", error);
-    res.status(503).json({ error: "安全確認を完了できませんでした。時間をおいて再度お試しください。" });
-    return;
-  }
-  if (!postSafe) {
-    await recordFilterDetection("黒板", `${bandName} ${body}`);
-    res.status(400).json({ error: "安全フィルターにより投稿できませんでした。" });
-    return;
-  }
-  let activeUser: User | null;
-  try {
-    activeUser = await validateSupabaseSession(hash(req.authToken!));
-  } catch (error) {
-    console.error("Board session revalidation failed", error);
-    res.status(503).json({ error: "認証状態を確認できません。" });
-    return;
-  }
-  if (activeUser?.id !== req.user!.id) {
-    res.status(401).json({ error: "もう一度招待認証してください。" });
-    return;
-  }
-  if (!await requireRoomAction(req.user!, req.authToken!, res, { x: 84, y: 14 }, "黒板")) return;
-  const post = addBoardPost({ bandName, schoolName: req.user!.schoolName, part: req.user!.part, body });
-  broadcastState();
-  res.status(201).json({ post });
+app.post("/api/tables/:tableId/vote", (req, res) => {
+  req.body = { ...req.body, tableId: req.params.tableId };
+  void voteHandler(req, res);
 });
 
 app.post("/api/reports", requireUser, async (req: AuthenticatedRequest, res) => {

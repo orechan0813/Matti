@@ -57,7 +57,11 @@ function toUser(profile) {
     avatarColor,
     avatarId: isAvatarId(profile.avatar_sprite) ? profile.avatar_sprite : profile.part === "Gt" || profile.part === "Ba" ? "boy_guitar" : "boy_plain",
     fiscalYear: profile.fiscal_year,
-    role
+    role,
+    activityArea: profile.activity_area || "",
+    officialInstagram: profile.official_instagram_url || "",
+    officialX: profile.official_x_url || "",
+    officialYouTube: profile.official_youtube_url || ""
   };
 }
 function throwIfError(error, operation) {

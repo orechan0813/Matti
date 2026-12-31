@@ -12,6 +12,10 @@ export interface RoomAssets {
   table: HTMLCanvasElement;
   stool: HTMLCanvasElement;
   avatars: Record<AvatarId, HTMLCanvasElement>;
+  sitting: {
+    plain: HTMLCanvasElement;
+    guitar: HTMLCanvasElement;
+  };
 }
 
 let roomAssetsPromise: Promise<RoomAssets> | null = null;
@@ -51,8 +55,10 @@ export function loadRoomAssets(): Promise<RoomAssets> {
     loadCanvas(avatarPaths.boy_guitar, true),
     loadCanvas(avatarPaths.girl_guitar, true),
     loadCanvas(avatarPaths.boy_plain, true),
-    loadCanvas(avatarPaths.girl_plain, true)
-  ]).then(([floor, table, stool, boyGuitar, girlGuitar, boyPlain, girlPlain]) => ({
+    loadCanvas(avatarPaths.girl_plain, true),
+    loadCanvas("/assets/sit_plain.png", true),
+    loadCanvas("/assets/sit_guitar.png", true)
+  ]).then(([floor, table, stool, boyGuitar, girlGuitar, boyPlain, girlPlain, sittingPlain, sittingGuitar]) => ({
     floor,
     table,
     stool,
@@ -61,7 +67,8 @@ export function loadRoomAssets(): Promise<RoomAssets> {
       girl_guitar: girlGuitar,
       boy_plain: boyPlain,
       girl_plain: girlPlain
-    }
+    },
+    sitting: { plain: sittingPlain, guitar: sittingGuitar }
   }));
   return roomAssetsPromise;
 }

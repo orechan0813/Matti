@@ -13,6 +13,10 @@ export interface User {
   avatarId: AvatarId;
   fiscalYear: number;
   role: Role;
+  activityArea?: string;
+  officialInstagram?: string;
+  officialX?: string;
+  officialYouTube?: string;
 }
 
 export interface ChatMessage {
@@ -73,7 +77,7 @@ export interface RoomState {
   boards: BoardPost[];
   reports: Report[];
   mutedUsers: { id: string; nickname: string; mutedUntil: string }[];
-  members: Pick<User, "id" | "schoolName" | "bandName" | "part" | "tagline">[];
+  members: Pick<User, "id" | "schoolName" | "bandName" | "part" | "tagline" | "activityArea" | "officialInstagram" | "officialX" | "officialYouTube">[];
   usersOnline: number;
   contactUrl: string;
 }

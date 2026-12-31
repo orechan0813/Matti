@@ -97,6 +97,29 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
       }
     }
   }, [token, setUser]);
+  const appendMessage = useCallback((message: ChatMessage | null, removeId?: string) => {
+    if (removeId) {
+      setMessages((current) => Object.fromEntries(Object.entries(current).map(([tableId, items]) => [
+        tableId,
+        items.filter((item) => item.id !== removeId)
+      ])));
+    }
+    if (message) {
+      setMessages((current) => ({
+        ...current,
+        [message.tableId]: [...(current[message.tableId] || []).filter((item) => item.id !== message.id).slice(-49), message]
+      }));
+    }
+  }, []);
+  const replaceHistory = useCallback((tableId: string, history: ChatMessage[]) => {
+    setMessages((current) => ({
+      ...current,
+      [tableId]: [
+        ...(current[tableId] || []).filter((message) => message.id.startsWith("pending-")),
+        ...history
+      ]
+    }));
+  }, []);
 
   useEffect(() => {
     if (!token) {
@@ -107,19 +130,39 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
     }
     let active = true;
     let pollingTimer: number | undefined;
+    let statePollingTimer: number | undefined;
     const stopPolling = () => {
       if (pollingTimer !== undefined) window.clearInterval(pollingTimer);
+      if (statePollingTimer !== undefined) window.clearInterval(statePollingTimer);
       pollingTimer = undefined;
+      statePollingTimer = undefined;
+    };
+    const pollCommunity = async () => {
+      try {
+        const presence = await request<{ players: PlayerAvatar[] }>("/api/presence", token);
+        if (!active) return;
+        setPlayers(Object.fromEntries(presence.players.map((avatar) => [avatar.id, avatar])));
+        setRoom((current) => current && ({ ...current, usersOnline: presence.players.length }));
+      } catch (error) {
+        if (!(error instanceof ApiRequestError && error.status === 401)) {
+          console.error("Community polling failed", error);
+        }
+      }
     };
     const startPolling = () => {
       if (!active || pollingTimer !== undefined) return;
       void refresh();
-      pollingTimer = window.setInterval(() => void refresh(), 5000);
+      void pollCommunity();
+      pollingTimer = window.setInterval(() => void pollCommunity(), 2500);
+      statePollingTimer = window.setInterval(() => void refresh(), 10_000);
     };
     const socket = io({ auth: { token }, reconnection: false });
     socketRef.current = socket;
     void refresh();
-    socket.on("connect", stopPolling);
+    socket.on("connect", () => {
+      if (import.meta.env.PROD) startPolling();
+      else stopPolling();
+    });
     socket.on("connect_error", startPolling);
     socket.on("disconnect", startPolling);
     socket.on("room:state", (state: RoomState) => {
@@ -189,6 +232,7 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
     socket.on("moderation:unmuted", () => window.dispatchEvent(new CustomEvent("matti:notice", { detail: "発言できるようになりました。" })));
     socket.on("chat:error", ({ message }: { message: string }) => window.dispatchEvent(new CustomEvent("matti:notice", { detail: message })));
     socket.on("table:full", ({ message }: { message: string }) => window.dispatchEvent(new CustomEvent("matti:notice", { detail: message })));
+    if (import.meta.env.PROD) startPolling();
     return () => {
       active = false;
       stopPolling();
@@ -197,7 +241,7 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
     };
   }, [token, refresh]);
 
-  return { room, setRoom, messages, players, socket: socketRef };
+  return { room, setRoom, messages, players, socket: socketRef, appendMessage, replaceHistory };
 }
 
 function JoinScreen({ onJoin }: {
@@ -498,9 +542,11 @@ function CafeCanvas({ position, tables, boards, user, players, sittingTableId, m
   </>;
 }
 
-function ChatPanel({ table, messages, user, token, socket, sitting, onClose, onSittingChange, refresh }: {
+function ChatPanel({ table, messages, user, token, socket, sitting, onClose, onSittingChange, onMessageSent, onHistoryLoaded, refresh }: {
   table: CafeTable; messages: ChatMessage[]; user: User; token: string; socket: Socket | null;
-  sitting: boolean; onClose: () => void; onSittingChange: (sitting: boolean) => void; refresh: () => void;
+  sitting: boolean; onClose: () => void; onSittingChange: (sitting: boolean) => void;
+  onMessageSent: (message: ChatMessage | null, temporaryId?: string) => void;
+  onHistoryLoaded: (tableId: string, history: ChatMessage[]) => void; refresh: () => void;
 }) {
   const [text, setText] = useState("");
   const [notice, setNotice] = useState("");
@@ -510,6 +556,26 @@ function ChatPanel({ table, messages, user, token, socket, sitting, onClose, onS
     socket?.emit("table:join", table.id);
     return () => { socket?.emit("table:leave"); };
   }, [table.id, socket]);
+
+  useEffect(() => {
+    if (!import.meta.env.PROD) return;
+    let active = true;
+    const loadHistory = () => {
+      void request<{ messages: ChatMessage[] }>(`/api/chat?tableId=${encodeURIComponent(table.id)}`, token)
+        .then((result) => { if (active) onHistoryLoaded(table.id, result.messages); })
+        .catch((error: unknown) => {
+          if (active && !(error instanceof ApiRequestError && error.status === 403)) {
+            console.error("Chat history polling failed", error);
+          }
+        });
+    };
+    loadHistory();
+    const timer = window.setInterval(loadHistory, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [table.id, token, onHistoryLoaded]);
 
   useEffect(() => {
     const element = listRef.current;
@@ -524,18 +590,40 @@ function ChatPanel({ table, messages, user, token, socket, sitting, onClose, onS
 
   async function vote(choice: number) {
     try {
-      await request(`/api/tables/${table.id}/vote`, token, { method: "POST", body: JSON.stringify({ choice }) });
+      await request("/api/vote", token, { method: "POST", body: JSON.stringify({ tableId: table.id, choice }) });
       refresh();
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "投票できませんでした。");
     }
   }
 
-  function send(event: FormEvent) {
+  async function send(event: FormEvent) {
     event.preventDefault();
-    if (!text.trim() || !socket) return;
-    socket.emit("chat:send", { tableId: table.id, body: text });
+    const body = text.trim();
+    if (!body) return;
     setText("");
+    if (!import.meta.env.PROD && socket?.connected) {
+      socket.emit("chat:send", { tableId: table.id, body });
+      return;
+    }
+    const temporaryId = `pending-${crypto.randomUUID()}`;
+    onMessageSent({
+      id: temporaryId,
+      tableId: table.id,
+      user: { id: user.id, nickname: user.nickname, avatarColor: user.avatarColor, part: user.part },
+      body,
+      createdAt: new Date().toISOString()
+    });
+    try {
+      const result = await request<{ message: ChatMessage }>("/api/chat", token, {
+        method: "POST",
+        body: JSON.stringify({ tableId: table.id, body })
+      });
+      onMessageSent(result.message, temporaryId);
+    } catch (error) {
+      onMessageSent(null, temporaryId);
+      setNotice(error instanceof Error ? error.message : "送信できませんでした。");
+    }
   }
 
   async function report(message: ChatMessage) {
@@ -550,7 +638,7 @@ function ChatPanel({ table, messages, user, token, socket, sitting, onClose, onS
   async function mute(message: ChatMessage) {
     if (!window.confirm(`${message.user.nickname} さんを10分間ミュートしますか？\n確認してから実行してください。`)) return;
     try {
-      await request("/api/moderation/mute", token, {
+      await request(import.meta.env.PROD ? "/api/mute" : "/api/moderation/mute", token, {
         method: "POST",
         body: JSON.stringify({ userId: message.user.id, messageId: message.id })
       });
@@ -601,10 +689,21 @@ function BoardScreen({ token, room, refresh }: { token: string; room: RoomState;
   const [bandName, setBandName] = useState("");
   const [body, setBody] = useState("");
   const [notice, setNotice] = useState("");
+  const [posts, setPosts] = useState<BoardPost[]>(room.boards);
+  useEffect(() => {
+    let active = true;
+    void request<{ posts: BoardPost[] }>("/api/board", token).then((result) => {
+      if (active) setPosts(result.posts);
+    }).catch((error: unknown) => {
+      setNotice(error instanceof Error ? error.message : "黒板を読み込めませんでした。");
+    });
+    return () => { active = false; };
+  }, [token]);
   async function submit(event: FormEvent) {
     event.preventDefault();
     try {
-      await request("/api/boards", token, { method: "POST", body: JSON.stringify({ bandName, body }) });
+      const result = await request<{ post: BoardPost }>("/api/board", token, { method: "POST", body: JSON.stringify({ bandName, body }) });
+      setPosts((current) => [result.post, ...current]);
       setBandName(""); setBody(""); setNotice("黒板に書き込みました（3日間掲示）。"); refresh();
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "投稿できませんでした。");
@@ -613,13 +712,45 @@ function BoardScreen({ token, room, refresh }: { token: string; room: RoomState;
   return <section className="feature-page">
     <div className="feature-heading"><span>COMMUNITY BOARD</span><h2>駅前の対バン黒板</h2><p>合同ライブや対バンの募集。投稿は3日後に自動で消えます。</p></div>
     <form className="board-form pixel-frame" onSubmit={submit}><label>バンド名<input required maxLength={40} value={bandName} onChange={(e) => setBandName(e.target.value)} placeholder="例：放課後アンプ" /></label><label>募集内容<textarea required maxLength={180} value={body} onChange={(e) => setBody(e.target.value)} placeholder="やりたいライブや探しているバンドなど" /></label><div className="row-between"><small>{notice || "個人SNSや連絡先は書かないでね"}</small><button className="primary-button">黒板に書く</button></div></form>
-    <div className="board-list">{room.boards.length ? room.boards.map((post: BoardPost) => <article className="board-post pixel-frame" key={post.id}><div className="board-post-meta">{post.schoolName} ・ {post.part} <span>あと {Math.max(1, Math.ceil((Date.parse(post.expiresAt) - Date.now()) / 86400000))}日</span></div><h3>{post.bandName}</h3><p>{post.body}</p></article>) : <div className="empty-card">黒板はまだまっさら。最初の募集を書いてみよう！</div>}</div>
+    <div className="board-list">{posts.length ? posts.map((post) => <article className="board-post pixel-frame" key={post.id}><div className="board-post-meta">{post.schoolName} ・ {post.part} <span>あと {Math.max(1, Math.ceil((Date.parse(post.expiresAt) - Date.now()) / 86400000))}日</span></div><h3>{post.bandName}</h3><p>{post.body}</p></article>) : <div className="empty-card">黒板はまだまっさら。最初の募集を書いてみよう！</div>}</div>
   </section>;
 }
 
-function CardsScreen({ room, token, user }: { room: RoomState; token: string; user: User }) {
+function CardsScreen({ room, token, user, refresh }: { room: RoomState; token: string; user: User; refresh: () => void }) {
   const [notice, setNotice] = useState("");
+  const [editing, setEditing] = useState(false);
   const members = useMemo(() => room.members.filter((member) => member.bandName), [room.members]);
+  const ownCard = room.members.find((member) => member.id === user.id);
+  const [profile, setProfile] = useState({
+    bandName: ownCard?.bandName || "",
+    activityArea: ownCard?.activityArea || "",
+    tagline: ownCard?.tagline || "",
+    officialInstagram: ownCard?.officialInstagram || "",
+    officialX: ownCard?.officialX || "",
+    officialYouTube: ownCard?.officialYouTube || ""
+  });
+  useEffect(() => {
+    if (editing) return;
+    setProfile({
+      bandName: ownCard?.bandName || "",
+      activityArea: ownCard?.activityArea || "",
+      tagline: ownCard?.tagline || "",
+      officialInstagram: ownCard?.officialInstagram || "",
+      officialX: ownCard?.officialX || "",
+      officialYouTube: ownCard?.officialYouTube || ""
+    });
+  }, [ownCard, editing]);
+  async function saveProfile(event: FormEvent) {
+    event.preventDefault();
+    try {
+      await request("/api/profile", token, { method: "POST", body: JSON.stringify(profile) });
+      setEditing(false);
+      setNotice("名刺を保存しました。");
+      refresh();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "名刺を保存できませんでした。");
+    }
+  }
   async function offer(bandName: string) {
     try {
       const result = await request<{ message: string }>("/api/offers", token, { method: "POST", body: JSON.stringify({ bandName }) });
@@ -632,8 +763,28 @@ function CardsScreen({ room, token, user }: { room: RoomState; token: string; us
   return <section className="feature-page">
     <div className="feature-heading"><span>BAND CARDS</span><h2>部活名刺</h2><p>バンド名・高校・パートの名刺。個人SNSの交換はありません。</p></div>
     {notice && <p className="inline-notice">{notice}</p>}
+    <button className="primary-button card-edit-button" onClick={() => setEditing(true)}>名刺を編集する</button>
+    {editing && <div className="profile-edit-backdrop" role="presentation" onClick={() => setEditing(false)}>
+      <form className="profile-edit-dialog pixel-frame" onSubmit={(event) => void saveProfile(event)} onClick={(event) => event.stopPropagation()}>
+        <h3>自分の名刺を編集</h3>
+        <label>バンド名 / 部活名<input maxLength={40} value={profile.bandName} onChange={(event) => setProfile({ ...profile, bandName: event.target.value })} /></label>
+        <label>活動エリア<input maxLength={60} value={profile.activityArea} onChange={(event) => setProfile({ ...profile, activityArea: event.target.value })} placeholder="例：千葉市・船橋市" /></label>
+        <label>一言メッセージ<textarea maxLength={120} value={profile.tagline} onChange={(event) => setProfile({ ...profile, tagline: event.target.value })} placeholder="合同ライブ希望条件など" /></label>
+        <label>公式Instagram URL / ID<input maxLength={120} value={profile.officialInstagram} onChange={(event) => setProfile({ ...profile, officialInstagram: event.target.value })} placeholder="URL または @アカウントID" /></label>
+        <label>公式X URL<input maxLength={160} value={profile.officialX} onChange={(event) => setProfile({ ...profile, officialX: event.target.value })} /></label>
+        <label>公式YouTube URL<input maxLength={160} value={profile.officialYouTube} onChange={(event) => setProfile({ ...profile, officialYouTube: event.target.value })} /></label>
+        <div className="row-between"><button type="button" className="text-button" onClick={() => setEditing(false)}>キャンセル</button><button className="primary-button">保存する</button></div>
+      </form>
+    </div>}
     <div className="card-grid">{members.map((member) => <article className="band-card pixel-frame" key={member.id}>
-      <div className="card-stamp">LIVE<br />TOGETHER</div><span className="eyebrow">軽音部の名刺</span><h3>{member.bandName}</h3><p>{member.schoolName} ・ {member.part}</p><blockquote>{member.tagline || "音楽でつながろう！"}</blockquote>
+      <div className="card-stamp">LIVE<br />TOGETHER</div><span className="eyebrow">軽音部の名刺</span><h3>{member.bandName}</h3><p>{member.schoolName} ・ {member.part}</p>
+      {member.activityArea && <p>活動エリア：{member.activityArea}</p>}
+      <blockquote>{member.tagline || "音楽でつながろう！"}</blockquote>
+      <div className="official-links">
+        {member.officialInstagram && <a href={member.officialInstagram} target="_blank" rel="noopener noreferrer">公式Instagram ↗</a>}
+        {member.officialX && <a href={member.officialX} target="_blank" rel="noopener noreferrer">公式X ↗</a>}
+        {member.officialYouTube && <a href={member.officialYouTube} target="_blank" rel="noopener noreferrer">公式YouTube ↗</a>}
+      </div>
       <button className="primary-button" disabled={member.id === user.id} onClick={() => void offer(member.bandName)}>公式窓口からオファー</button>
     </article>)}</div>
     {!members.length && <div className="empty-card">名刺はこれから増えていきます。</div>}
@@ -1034,9 +1185,45 @@ function MattiApp() {
   const [facing, setFacing] = useState<AvatarDirection>("down");
   const [walkTarget, setWalkTarget] = useState<Position | null>(null);
   const keys = useRef(new Set<string>());
-  const { room, setRoom, messages, players, socket } = useRoom(token, setUser);
+  const { room, setRoom, messages, players, socket, appendMessage, replaceHistory } = useRoom(token, setUser);
   const dismissedTable = useRef<string | null>(null);
   const selectedTable = room?.tables.find((table) => table.id === selectedId) || null;
+  const presenceSnapshot = useRef({ position, facing, sittingTableId });
+  const initialPositionSynced = useRef(false);
+  presenceSnapshot.current = { position, facing, sittingTableId };
+
+  useEffect(() => {
+    initialPositionSynced.current = false;
+  }, [token]);
+
+  useEffect(() => {
+    if (initialPositionSynced.current || !user) return;
+    const presence = players[user.id];
+    if (!presence) return;
+    setPosition({ x: presence.x, y: presence.y });
+    setFacing(presence.direction);
+    setSittingTableId(presence.sittingTableId || null);
+    initialPositionSynced.current = true;
+  }, [players, user]);
+
+  useEffect(() => {
+    if (!token || !room?.open) return;
+    const syncPresence = () => {
+      const current = presenceSnapshot.current;
+      void request("/api/presence", token, {
+        method: "POST",
+        body: JSON.stringify({
+          x: current.position.x,
+          y: current.position.y,
+          direction: current.facing,
+          sittingTableId: current.sittingTableId
+        })
+      }).catch((error: unknown) => console.error("Player presence sync failed", error));
+    };
+    syncPresence();
+    const timer = window.setInterval(syncPresence, 2000);
+    return () => window.clearInterval(timer);
+  }, [token, room?.open]);
 
   useEffect(() => {
     localStorage.removeItem("matti-user");
@@ -1211,31 +1398,41 @@ function MattiApp() {
           onPointerUp={stopMoving} onPointerCancel={stopMoving} onLostPointerCapture={stopMoving}
           aria-label="移動ジョイスティック"><span style={{ transform: `translate(${joystick.x * 20}px, ${joystick.y * 20}px)` }} /></button>}
         <div className="move-hint">WASD / 矢印キー で移動</div>
-        {room?.open && <div className="mobile-action-dock">
-          <div className="mobile-sub-actions">
-            <button type="button" disabled={!nearbyTable} onClick={() => {
-              if (nearbyTable) setSelectedId(nearbyTable.id);
-            }} aria-label="2択アンケートを開く"><span aria-hidden="true">◆</span><small>2択</small></button>
-            <button type="button" onClick={() => navigate("cards")} aria-label="部活名刺を見る"><span aria-hidden="true">▤</span><small>名刺</small></button>
-          </div>
-          <button type="button" className="mobile-main-action" disabled={!nearBoard && !nearbyTable} onClick={() => {
-            if (nearBoard) {
-              navigate("board");
-            } else if (currentTable) {
+        <div className="mobile-action-dock">
+          <button type="button" disabled={!nearbyTable && !currentTable} onClick={() => {
+            const table = currentTable || nearbyTable;
+            if (!table) return;
+            if (currentTable) {
               const nextSitting = sittingTableId !== currentTable.id;
+              if (nextSitting) {
+                const leftSide = position.x < currentTable.x;
+                setPosition({ x: currentTable.x + (leftSide ? -8 : 8), y: currentTable.y + 8 });
+              }
               setSittingTableId(nextSitting ? currentTable.id : null);
               socket.current?.emit("table:sit", currentTable.id, nextSitting);
-            } else if (nearbyTable) {
-              setSelectedId(nearbyTable.id);
+            } else {
+              setSelectedId(table.id);
             }
-          }}>{nearBoard ? "黒板を見る" : currentTable ? sittingTableId === currentTable.id ? "席を立つ" : "座る" : nearbyTable ? "話す" : "アクション"}</button>
-        </div>}
+          }}><span aria-hidden="true">🪑</span><small>{currentTable && sittingTableId === currentTable.id ? "席を立つ" : "調べる / 座る"}</small></button>
+          <button type="button" disabled={!nearbyTable && !currentTable} onClick={() => {
+            const table = currentTable || nearbyTable;
+            if (table) setSelectedId(table.id);
+          }}><span aria-hidden="true">◆</span><small>2択アンケート</small></button>
+          <button type="button" onClick={() => navigate("board")}><span aria-hidden="true">▤</span><small>黒板</small></button>
+          <button type="button" onClick={() => navigate("cards")}><span aria-hidden="true">♬</span><small>名刺</small></button>
+        </div>
         {nearBoard && room?.open && <button className="nearby-prompt board-prompt" onClick={() => navigate("board")}>掲示板を見る</button>}
         {currentTable && room?.open && <button className="nearby-prompt" onClick={() => setSelectedId(currentTable.id)}>💬 {currentTable.name}の会話に参加</button>}
-        {currentTable && room?.open && <ChatPanel table={currentTable} messages={messages[currentTable.id] || []} user={user} token={token} socket={socket.current} sitting={sittingTableId === currentTable.id} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} onClose={() => {
+        {currentTable && room?.open && <ChatPanel table={currentTable} messages={messages[currentTable.id] || []} user={user} token={token} socket={socket.current} sitting={sittingTableId === currentTable.id} onMessageSent={appendMessage} onHistoryLoaded={replaceHistory} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} onClose={() => {
           dismissedTable.current = currentTable.id;
           setSelectedId(null); setSittingTableId(null); socket.current?.emit("table:leave");
-        }} onSittingChange={(sitting) => setSittingTableId(sitting ? currentTable.id : null)} />}
+        }} onSittingChange={(sitting) => {
+          if (sitting) {
+            const leftSide = position.x < currentTable.x;
+            setPosition({ x: currentTable.x + (leftSide ? -8 : 8), y: currentTable.y + 8 });
+          }
+          setSittingTableId(sitting ? currentTable.id : null);
+        }} />}
       </div>
       <aside className="side-rail">
         <section className="rail-card welcome-rail"><span className="eyebrow">TODAY IN THE ROOM</span><h2>気軽に、音楽の話。</h2><p>話題カードやテーブルの投票から、ゆっくり始めてみよう。</p><div className="rail-divider" /><span className="schedule-label">OPENING HOURS</span><b>水・土　20:30 — 21:30</b><small>営業中はいつでも出入り自由</small></section>
@@ -1243,7 +1440,7 @@ function MattiApp() {
       </aside>
     </div>}
     {screen === "board" && room && <BoardScreen token={token} room={room} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} />}
-    {screen === "cards" && room && <CardsScreen room={room} token={token} user={user} />}
+    {screen === "cards" && room && <CardsScreen room={room} token={token} user={user} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} />}
     {screen === "admin" && room && (user.role === "admin" ? <AdminScreen room={room} token={token} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} /> : <p className="error">運営権限が必要です。</p>)}
     {screen === "advisor" && user.role === "admin" && <AdvisorScreen token={token} schoolName={user.schoolName} />}
     <footer className="app-footer"><span>© Matti · 千葉の間</span><span>安全な部室から、隣の学校の部室へ。</span>{isStaff && <span className="staff-label">STAFF</span>}</footer>

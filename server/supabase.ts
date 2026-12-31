@@ -16,6 +16,10 @@ interface ProfileRow {
   fiscal_year: number;
   muted_until: string | null;
   invite_code_id: string | null;
+  activity_area?: string | null;
+  official_instagram_url?: string | null;
+  official_x_url?: string | null;
+  official_youtube_url?: string | null;
   expires_at?: string;
 }
 
@@ -161,7 +165,11 @@ function toUser(profile: ProfileRow): User {
       ? profile.avatar_sprite
       : profile.part === "Gt" || profile.part === "Ba" ? "boy_guitar" : "boy_plain",
     fiscalYear: profile.fiscal_year,
-    role
+    role,
+    activityArea: profile.activity_area || "",
+    officialInstagram: profile.official_instagram_url || "",
+    officialX: profile.official_x_url || "",
+    officialYouTube: profile.official_youtube_url || ""
   };
 }
 
@@ -389,10 +397,15 @@ export async function getSupabaseProfile(userId: string): Promise<User | null> {
   return data ? toUser(data as ProfileRow) : null;
 }
 
-export async function getSupabaseProfiles(): Promise<User[]> {
-  const { data, error } = await getSupabaseAdmin()
+export async function getSupabaseProfiles(userIds?: string[]): Promise<User[]> {
+  let query = getSupabaseAdmin()
     .from("matti_profiles")
-    .select("user_id,nickname,avatar,avatar_sprite,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id");
+    .select("user_id,nickname,avatar,avatar_sprite,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id,activity_area,official_instagram_url,official_x_url,official_youtube_url");
+  if (userIds) {
+    if (!userIds.length) return [];
+    query = query.in("user_id", userIds);
+  }
+  const { data, error } = await query;
   throwIfError(error, "profile list");
   return (data || []).map((profile) => toUser(profile as ProfileRow));
 }
@@ -586,8 +599,42 @@ export async function updateSupabaseTopic(tableId: string, topic: string): Promi
 }
 
 export async function clearSupabaseDailyChatState(): Promise<void> {
-  const { error } = await getSupabaseAdmin().rpc("matti_clear_daily_chat_state");
-  throwIfError(error, "daily chat reset");
+  const supabase = getSupabaseAdmin();
+  const [resetResult, httpChatResult, pollVoteResult] = await Promise.all([
+    supabase.rpc("matti_clear_daily_chat_state"),
+    supabase.from("matti_http_chat_messages").delete().gte("created_at", "1970-01-01T00:00:00.000Z"),
+    supabase.from("matti_poll_votes").delete().gte("updated_at", "1970-01-01T00:00:00.000Z")
+  ]);
+  if (httpChatResult.error) throw new Error(`Supabase HTTP chat reset failed: ${httpChatResult.error.message}`);
+  if (resetResult.error) throw new Error(`Supabase daily chat reset failed: ${resetResult.error.message}`);
+  if (pollVoteResult.error) throw new Error(`Supabase poll vote reset failed: ${pollVoteResult.error.message}`);
+}
+
+export async function getSupabaseBoardPosts(): Promise<import("../src/types.ts").BoardPost[]> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("matti_board_posts")
+    .select("id,band_name,school_name,part,body,created_at,expires_at")
+    .gt("expires_at", new Date().toISOString())
+    .order("created_at", { ascending: false })
+    .limit(100);
+  throwIfError(error, "board list");
+  return (data || []).map((row) => ({
+    id: row.id,
+    bandName: row.band_name,
+    schoolName: row.school_name,
+    part: row.part,
+    body: row.body,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at
+  }));
+}
+
+export async function getSupabasePollVotes(): Promise<Array<{ table_id: string; user_id: string; choice: number }>> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("matti_poll_votes")
+    .select("table_id,user_id,choice");
+  throwIfError(error, "poll vote list");
+  return (data || []) as Array<{ table_id: string; user_id: string; choice: number }>;
 }
 
 export async function getMutedUntil(userId: string): Promise<number | null> {

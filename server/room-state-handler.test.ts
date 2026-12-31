@@ -45,6 +45,8 @@ function dependencies(overrides: Partial<RoomStateHandlerDependencies> = {}): Ro
     getReports: async () => [],
     getMutedProfiles: async () => [],
     getTopics: async () => [],
+    getBoards: async () => [],
+    getPollVotes: async () => [],
     isRoomOpen: async () => true,
     ...overrides
   };

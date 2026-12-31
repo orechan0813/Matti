@@ -1,8 +1,10 @@
-import { activeBoards, tables } from "./store.ts";
+import { tables } from "./store.ts";
 import {
   getRoomOverride,
+  getSupabaseBoardPosts,
   getSupabaseMutedProfiles,
   getSupabaseProfiles,
+  getSupabasePollVotes,
   getSupabaseReports,
   getSupabaseTopics,
   validateSupabaseSession
@@ -30,6 +32,8 @@ export interface RoomStateHandlerDependencies {
   getReports: typeof getSupabaseReports;
   getMutedProfiles: typeof getSupabaseMutedProfiles;
   getTopics: typeof getSupabaseTopics;
+  getBoards: typeof getSupabaseBoardPosts;
+  getPollVotes: typeof getSupabasePollVotes;
   isRoomOpen: (schoolName: string) => Promise<boolean>;
 }
 
@@ -40,6 +44,8 @@ const defaultDependencies: RoomStateHandlerDependencies = {
   getReports: getSupabaseReports,
   getMutedProfiles: getSupabaseMutedProfiles,
   getTopics: getSupabaseTopics,
+  getBoards: getSupabaseBoardPosts,
+  getPollVotes: getSupabasePollVotes,
   isRoomOpen: (schoolName) => isRoomOpenFor(
     schoolName,
     getRoomOverride,
@@ -62,10 +68,14 @@ function createRoomState(
   topics: Array<{ id: string; current_topic: string | null; topic_updated_at: string | null }>,
   open: boolean,
   alwaysOpen: boolean,
-  contactUrl: string
+  contactUrl: string,
+  boards: RoomState["boards"],
+  pollVotes: Awaited<ReturnType<typeof getSupabasePollVotes>>
 ): RoomState {
   const topicById = new Map(topics.map((topic) => [topic.id, topic]));
   const mutedUntilById = new Map(mutedProfiles.map((mute) => [mute.userId, mute.mutedUntil]));
+  const votesByTable = new Map<string, typeof pollVotes>();
+  for (const vote of pollVotes) votesByTable.set(vote.table_id, [...(votesByTable.get(vote.table_id) || []), vote]);
   return {
     currentUser: user,
     open,
@@ -73,7 +83,6 @@ function createRoomState(
     closedByAdmin: false,
     message: "千葉の間",
     tables: tables.map((table) => {
-      const votes = [...table.poll.votes.values()];
       const persistedTopic = topicById.get(table.id);
       return {
         id: table.id,
@@ -84,12 +93,15 @@ function createRoomState(
         poll: {
           question: table.poll.question,
           options: table.poll.options,
-          votes: [votes.filter((vote) => vote === 0).length, votes.filter((vote) => vote === 1).length],
-          voted: table.poll.votes.get(user.id)
+          votes: [
+            (votesByTable.get(table.id) || []).filter((vote) => vote.choice === 0).length,
+            (votesByTable.get(table.id) || []).filter((vote) => vote.choice === 1).length
+          ],
+          voted: (votesByTable.get(table.id) || []).find((vote) => vote.user_id === user.id)?.choice
         }
       };
     }),
-    boards: activeBoards(),
+    boards,
     reports: user.role === "member" ? [] : reports,
     mutedUsers: user.role === "admin" ? profiles.flatMap((profile) => {
       const mutedUntil = mutedUntilById.get(profile.id);
@@ -97,8 +109,8 @@ function createRoomState(
         ? [{ id: profile.id, nickname: profile.nickname, mutedUntil: new Date(mutedUntil).toISOString() }]
         : [];
     }) : [],
-    members: profiles.map(({ id, schoolName, bandName, part, tagline }) => ({
-      id, schoolName, bandName, part, tagline
+    members: profiles.map(({ id, schoolName, bandName, part, tagline, activityArea, officialInstagram, officialX, officialYouTube }) => ({
+      id, schoolName, bandName, part, tagline, activityArea, officialInstagram, officialX, officialYouTube
     })),
     usersOnline: 0,
     contactUrl
@@ -127,12 +139,14 @@ export async function roomStateHandler(
       response.status(401).json({ error: "もう一度招待認証してください。" });
       return;
     }
-    const [profiles, reports, mutedProfiles, topics, open] = await Promise.all([
+    const [profiles, reports, mutedProfiles, topics, open, boards, pollVotes] = await Promise.all([
       dependencies.getProfiles(),
       user.role === "member" ? Promise.resolve([]) : dependencies.getReports(),
       user.role === "admin" ? dependencies.getMutedProfiles() : Promise.resolve([]),
       dependencies.getTopics(),
-      dependencies.isRoomOpen(user.schoolName)
+      dependencies.isRoomOpen(user.schoolName),
+      dependencies.getBoards(),
+      dependencies.getPollVotes()
     ]);
     response.status(200).json(createRoomState(
       user,
@@ -142,7 +156,9 @@ export async function roomStateHandler(
       topics,
       open,
       dependencies.environment.ALWAYS_OPEN === "true",
-      dependencies.environment.OFFICIAL_CONTACT_URL || ""
+      dependencies.environment.OFFICIAL_CONTACT_URL || "",
+      boards,
+      pollVotes
     ));
   } catch (error) {
     console.error("Vercel room state load failed", error);

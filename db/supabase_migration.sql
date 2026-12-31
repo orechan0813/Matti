@@ -31,7 +31,11 @@ ALTER TABLE public.matti_profiles
       - CASE WHEN EXTRACT(MONTH FROM timezone('Asia/Tokyo', now())) < 4 THEN 1 ELSE 0 END),
   ADD COLUMN IF NOT EXISTS muted_until TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS invite_code_id UUID
-    REFERENCES public.matti_invite_codes(id) ON DELETE SET NULL;
+    REFERENCES public.matti_invite_codes(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS activity_area TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS official_instagram_url TEXT,
+  ADD COLUMN IF NOT EXISTS official_x_url TEXT,
+  ADD COLUMN IF NOT EXISTS official_youtube_url TEXT;
 
 DO $$
 BEGIN
@@ -111,6 +115,57 @@ CREATE TABLE IF NOT EXISTS public.matti_safety_events (
 
 CREATE INDEX IF NOT EXISTS matti_safety_events_created_idx
   ON public.matti_safety_events(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.matti_http_chat_messages (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  table_id TEXT NOT NULL CHECK (table_id IN ('table-1', 'table-2', 'table-3')),
+  user_id TEXT NOT NULL REFERENCES public.matti_profiles(user_id) ON DELETE CASCADE,
+  nickname TEXT NOT NULL,
+  avatar_color TEXT NOT NULL,
+  part TEXT NOT NULL,
+  body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 300),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS matti_http_chat_messages_created_idx
+  ON public.matti_http_chat_messages(created_at DESC);
+CREATE INDEX IF NOT EXISTS matti_http_chat_messages_table_created_idx
+  ON public.matti_http_chat_messages(table_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.matti_board_posts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id TEXT NOT NULL REFERENCES public.matti_profiles(user_id) ON DELETE CASCADE,
+  band_name TEXT NOT NULL CHECK (char_length(band_name) BETWEEN 1 AND 40),
+  school_name TEXT NOT NULL,
+  part TEXT NOT NULL,
+  body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 180),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS matti_board_posts_expires_created_idx
+  ON public.matti_board_posts(expires_at, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.matti_room_presence (
+  user_id TEXT PRIMARY KEY REFERENCES public.matti_profiles(user_id) ON DELETE CASCADE,
+  school_name TEXT NOT NULL,
+  x DOUBLE PRECISION NOT NULL CHECK (x BETWEEN 5 AND 95),
+  y DOUBLE PRECISION NOT NULL CHECK (y BETWEEN 5 AND 95),
+  direction TEXT NOT NULL CHECK (direction IN ('up', 'down', 'left', 'right')),
+  sitting_table_id TEXT CHECK (sitting_table_id IS NULL OR sitting_table_id IN ('table-1', 'table-2', 'table-3')),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS matti_room_presence_school_updated_idx
+  ON public.matti_room_presence(school_name, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.matti_poll_votes (
+  table_id TEXT NOT NULL CHECK (table_id IN ('table-1', 'table-2', 'table-3')),
+  user_id TEXT NOT NULL REFERENCES public.matti_profiles(user_id) ON DELETE CASCADE,
+  choice SMALLINT NOT NULL CHECK (choice IN (0, 1)),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (table_id, user_id)
+);
 
 CREATE TABLE IF NOT EXISTS public.matti_room_overrides (
   target_key TEXT PRIMARY KEY,
@@ -813,6 +868,10 @@ DECLARE
     'matti_sessions',
     'matti_reports',
     'matti_safety_events',
+    'matti_http_chat_messages',
+    'matti_board_posts',
+    'matti_room_presence',
+    'matti_poll_votes',
     'matti_room_overrides',
     'matti_school_registrations',
     'matti_school_setup_tokens',
