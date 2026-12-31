@@ -533,6 +533,36 @@ export async function muteHandler(request: ApiRequest, response: ApiResponse): P
   }
 }
 
+export async function communityHandler(request: ApiRequest, response: ApiResponse): Promise<void> {
+  const route = new URL(request.url || "/api/community", "https://matti.invalid")
+    .searchParams.get("route");
+  switch (route) {
+    case "chat":
+      await chatHandler(request, response);
+      return;
+    case "board":
+      await boardHandler(request, response);
+      return;
+    case "presence":
+      await presenceHandler(request, response);
+      return;
+    case "vote":
+      await voteHandler(request, response);
+      return;
+    case "profile":
+      await profileHandler(request, response);
+      return;
+    case "reports":
+      await reportHandler(request, response);
+      return;
+    case "mute":
+      await muteHandler(request, response);
+      return;
+    default:
+      response.status(404).json({ error: "APIルートが見つかりません。" });
+  }
+}
+
 export function validOfficialUrl(value: unknown, hosts: string[]): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
   try {

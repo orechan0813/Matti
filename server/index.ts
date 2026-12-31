@@ -32,7 +32,7 @@ import {
 } from "./school-registration.ts";
 import { approveSchoolRegistrationAndNotify, schoolSetupHandler } from "./school-setup.ts";
 import { canMuteTarget, isNearPoint, roomActionDenial } from "./policy.ts";
-import { boardHandler, chatHandler, presenceHandler, profileHandler, voteHandler } from "./community-api.ts";
+import { boardHandler, chatHandler, communityHandler, presenceHandler, profileHandler, voteHandler } from "./community-api.ts";
 import {
   clearSupabaseDailyChatState,
   createPassphraseHash,
@@ -338,6 +338,8 @@ function ejectUserFromTables(userId: string): void {
 
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
 
+app.get("/api/community", (req, res) => communityHandler(req, res));
+app.post("/api/community", (req, res) => communityHandler(req, res));
 app.get("/api/chat", (req, res) => chatHandler(req, res));
 app.post("/api/chat", (req, res) => chatHandler(req, res));
 app.get("/api/board", (req, res) => boardHandler(req, res));

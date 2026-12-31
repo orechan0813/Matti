@@ -48,6 +48,25 @@ interface AdvisorSafetyEvent {
 
 const colors = ["#f3a55a", "#e98691", "#83b8e3", "#9ac87d", "#bf9be8", "#f0d26c"];
 
+function apiPath(path: string): string {
+  if (!import.meta.env.PROD) return path;
+  const parsed = new URL(path, window.location.origin);
+  const routeByPath: Record<string, string> = {
+    "/api/chat": "chat",
+    "/api/board": "board",
+    "/api/presence": "presence",
+    "/api/vote": "vote",
+    "/api/profile": "profile",
+    "/api/reports": "reports",
+    "/api/mute": "mute",
+    "/api/moderation/mute": "mute"
+  };
+  const route = routeByPath[parsed.pathname];
+  if (!route) return path;
+  parsed.searchParams.set("route", route);
+  return `/api/community?${parsed.searchParams.toString()}`;
+}
+
 function defaultInviteExpiry(): string {
   const date = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
@@ -55,7 +74,7 @@ function defaultInviteExpiry(): string {
 }
 
 async function request<T>(path: string, token: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(apiPath(path), {
     ...options,
     headers: {
       Authorization: `Bearer ${token}`,

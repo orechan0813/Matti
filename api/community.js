@@ -57,6 +57,21 @@ async function validateSupabaseSession(tokenHash) {
   const row = Array.isArray(data) ? data[0] : data;
   return row ? toUser(row) : null;
 }
+async function getSupabaseProfile(userId) {
+  const { data, error } = await getSupabaseAdmin().from("matti_profiles").select("user_id,nickname,avatar,avatar_sprite,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id").eq("user_id", userId).maybeSingle();
+  throwIfError(error, "profile lookup");
+  return data ? toUser(data) : null;
+}
+async function getSupabaseProfiles(userIds) {
+  let query = getSupabaseAdmin().from("matti_profiles").select("user_id,nickname,avatar,avatar_sprite,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id,activity_area,official_instagram_url,official_x_url,official_youtube_url");
+  if (userIds) {
+    if (!userIds.length) return [];
+    query = query.in("user_id", userIds);
+  }
+  const { data, error } = await query;
+  throwIfError(error, "profile list");
+  return (data || []).map((profile) => toUser(profile));
+}
 async function recordSupabaseSafetyEvent(event) {
   const { error } = await getSupabaseAdmin().from("matti_safety_events").insert({
     event_type: event.event_type,
@@ -69,6 +84,23 @@ async function getMutedUntil(userId) {
   const { data, error } = await getSupabaseAdmin().from("matti_profiles").select("muted_until").eq("user_id", userId).maybeSingle();
   throwIfError(error, "mute lookup");
   return data?.muted_until ? Date.parse(data.muted_until) : null;
+}
+async function updateSupabaseMute(userId, mutedUntil) {
+  const { data, error } = await getSupabaseAdmin().from("matti_profiles").update({ muted_until: mutedUntil?.toISOString() || null, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("user_id", userId).select("user_id").maybeSingle();
+  throwIfError(error, "mute update");
+  if (!data) throw new Error("Supabase mute update failed: profile not found.");
+}
+async function persistReport(report) {
+  const { data, error } = await getSupabaseAdmin().from("matti_reports").insert({
+    reporter_id: report.reporterId,
+    target_user_id: report.targetUserId,
+    table_id: report.tableId,
+    reason: report.reason,
+    status: "open"
+  }).select("id").single();
+  throwIfError(error, "report insert");
+  if (!data) throw new Error("Supabase report insert failed: no report ID was returned.");
+  return data.id;
 }
 async function getRoomOverride(target) {
   const { data, error } = await getSupabaseAdmin().from("matti_room_overrides").select("action,expires_at").eq("target_key", target).gt("expires_at", (/* @__PURE__ */ new Date()).toISOString()).maybeSingle();
@@ -227,6 +259,9 @@ async function isRoomOpenFor(schoolName, lookup, fallbackOpen, now = /* @__PURE_
 function isNearPoint(position, target) {
   return Math.hypot((target.x - position.x) * 1.1, target.y - position.y) < 16;
 }
+function canMuteTarget(actor, target) {
+  return (actor.role === "moderator" || actor.role === "admin") && actor.id !== target.id && target.role !== "admin";
+}
 
 // server/community-api.ts
 function parseBody(body) {
@@ -379,6 +414,362 @@ async function chatHandler(request, response) {
     response.status(503).json({ error: "\u30C1\u30E3\u30C3\u30C8\u3092\u51E6\u7406\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002" });
   }
 }
+function mapBoardRow(row) {
+  return {
+    id: row.id,
+    bandName: row.band_name,
+    schoolName: row.school_name,
+    part: row.part,
+    body: row.body,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at
+  };
+}
+async function boardHandler(request, response) {
+  if (request.method !== "GET" && request.method !== "POST") {
+    response.setHeader("Allow", "GET, POST");
+    response.status(405).json({ error: "GET\u307E\u305F\u306FPOST\u3067\u5229\u7528\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+    return;
+  }
+  const session = await authenticatedUser(request, response);
+  if (!session) return;
+  const supabase = getSupabaseAdmin();
+  try {
+    if (request.method === "GET") {
+      const { data: data2, error: error2 } = await supabase.from("matti_board_posts").select("id,band_name,school_name,part,body,created_at,expires_at").gt("expires_at", (/* @__PURE__ */ new Date()).toISOString()).order("created_at", { ascending: false }).limit(100);
+      if (error2) throw new Error(`Supabase board list failed: ${error2.message}`);
+      response.status(200).json({ posts: (data2 || []).map(mapBoardRow) });
+      return;
+    }
+    const body = parseBody(request.body);
+    const bandName = typeof body?.bandName === "string" ? body.bandName.trim() : "";
+    const postBody = typeof body?.body === "string" ? body.body.trim() : "";
+    if (!bandName || bandName.length > 40 || !postBody || postBody.length > 180) {
+      response.status(400).json({ error: "\u30D0\u30F3\u30C9\u540D\u3068\u52DF\u96C6\u5185\u5BB9\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044\uFF08\u5185\u5BB9\u306F180\u6587\u5B57\u307E\u3067\uFF09\u3002" });
+      return;
+    }
+    const presence = await recentPresence(session.user);
+    const denial = await operationAllowed(session.user, presence, { x: 84, y: 14 });
+    if (denial) {
+      response.status(403).json({ error: denial });
+      return;
+    }
+    let safe;
+    try {
+      safe = await isMessageSafe(`${bandName} ${postBody}`);
+    } catch (error2) {
+      console.error("Board safety check failed", error2);
+      response.status(503).json({ error: "\u5B89\u5168\u78BA\u8A8D\u3092\u5B8C\u4E86\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u6642\u9593\u3092\u304A\u3044\u3066\u518D\u5EA6\u304A\u8A66\u3057\u304F\u3060\u3055\u3044\u3002" });
+      return;
+    }
+    if (!safe) {
+      await recordSupabaseSafetyEvent({
+        event_type: "filter_block",
+        table_id: "\u5BFE\u30D0\u30F3\u9ED2\u677F",
+        excerpt: redactSafetyExcerpt(`${bandName} ${postBody}`)
+      });
+      response.status(400).json({ error: "\u5B89\u5168\u30D5\u30A3\u30EB\u30BF\u30FC\u306B\u3088\u308A\u6295\u7A3F\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002" });
+      return;
+    }
+    const expiresAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1e3).toISOString();
+    const { data, error } = await supabase.from("matti_board_posts").insert({
+      user_id: session.user.id,
+      band_name: bandName,
+      school_name: session.user.schoolName,
+      part: session.user.part,
+      body: postBody,
+      expires_at: expiresAt
+    }).select("id,band_name,school_name,part,body,created_at,expires_at").single();
+    if (error) throw new Error(`Supabase board post insert failed: ${error.message}`);
+    response.status(201).json({ post: mapBoardRow(data) });
+  } catch (error) {
+    console.error("Board API request failed", error);
+    response.status(503).json({ error: "\u9ED2\u677F\u3092\u51E6\u7406\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002" });
+  }
+}
+async function presenceHandler(request, response) {
+  if (request.method !== "GET" && request.method !== "POST") {
+    response.setHeader("Allow", "GET, POST");
+    response.status(405).json({ error: "GET\u307E\u305F\u306FPOST\u3067\u5229\u7528\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+    return;
+  }
+  const session = await authenticatedUser(request, response);
+  if (!session) return;
+  const supabase = getSupabaseAdmin();
+  try {
+    if (request.method === "GET") {
+      const { data, error: error2 } = await supabase.from("matti_room_presence").select("user_id,school_name,x,y,direction,sitting_table_id,updated_at").gt("updated_at", new Date(Date.now() - 15e3).toISOString());
+      if (error2) throw new Error(`Supabase room presence load failed: ${error2.message}`);
+      const rows = data || [];
+      const profiles = await getSupabaseProfiles(rows.map((row) => row.user_id));
+      const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
+      const players = rows.flatMap((row) => {
+        const profile = profileById.get(row.user_id);
+        return profile ? [{
+          id: profile.id,
+          nickname: profile.nickname,
+          part: profile.part,
+          avatarColor: profile.avatarColor,
+          avatarId: profile.avatarId,
+          x: row.x,
+          y: row.y,
+          direction: row.direction,
+          movingUntil: Date.now() + 200,
+          sittingTableId: row.sitting_table_id
+        }] : [];
+      });
+      response.status(200).json({ players });
+      return;
+    }
+    const body = parseBody(request.body);
+    const x = body?.x;
+    const y = body?.y;
+    const direction = body?.direction;
+    const tableId = body?.sittingTableId;
+    if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y) || x < 5 || x > 95 || y < 5 || y > 95 || direction !== "up" && direction !== "down" && direction !== "left" && direction !== "right" || tableId !== null && (typeof tableId !== "string" || !tables.some((table) => table.id === tableId))) {
+      response.status(400).json({ error: "\u30D7\u30EC\u30A4\u30E4\u30FC\u72B6\u614B\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+      return;
+    }
+    if (!await roomIsOpen(session.user)) {
+      response.status(403).json({ error: "\u304A\u5E97\u306F\u9589\u5E97\u4E2D\u3067\u3059\u3002" });
+      return;
+    }
+    const previousPosition = await recentPresence(session.user);
+    const previousPoint = previousPosition || { x: 48, y: 59, updated_at: new Date(Date.now() - 2e3).toISOString() };
+    const elapsedSeconds = Math.min(30, Math.max(0, (Date.now() - Date.parse(previousPoint.updated_at)) / 1e3));
+    const maxDistance = elapsedSeconds * 20 + 3;
+    if (Math.hypot(x - previousPoint.x, y - previousPoint.y) > maxDistance) {
+      response.status(400).json({ error: "\u79FB\u52D5\u72B6\u614B\u3092\u540C\u671F\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u5C11\u3057\u5F85\u3063\u3066\u518D\u8A66\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+      return;
+    }
+    const sittingTableId = typeof tableId === "string" ? tableId : null;
+    if (sittingTableId) {
+      const table = tables.find((candidate) => candidate.id === sittingTableId);
+      if (!isNearPoint({ x, y }, table)) {
+        response.status(400).json({ error: "\u30C6\u30FC\u30D6\u30EB\u306E\u8FD1\u304F\u3067\u7740\u5E2D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+        return;
+      }
+    }
+    const { error } = await supabase.from("matti_room_presence").upsert({
+      user_id: session.user.id,
+      school_name: session.user.schoolName,
+      x,
+      y,
+      direction,
+      sitting_table_id: sittingTableId,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    if (error) throw new Error(`Supabase room presence update failed: ${error.message}`);
+    response.status(200).json({ ok: true });
+  } catch (error) {
+    console.error("Room presence API request failed", error);
+    response.status(503).json({ error: "\u90E8\u5C4B\u306E\u53C2\u52A0\u72B6\u614B\u3092\u540C\u671F\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002" });
+  }
+}
+async function voteHandler(request, response) {
+  if (request.method !== "POST") {
+    response.setHeader("Allow", "POST");
+    response.status(405).json({ error: "POST\u3067\u9001\u4FE1\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+    return;
+  }
+  const session = await authenticatedUser(request, response);
+  if (!session) return;
+  const body = parseBody(request.body);
+  const tableId = typeof body?.tableId === "string" ? body.tableId : "";
+  const choice = body?.choice;
+  const table = tables.find((candidate) => candidate.id === tableId);
+  if (!table || choice !== 0 && choice !== 1) {
+    response.status(400).json({ error: "\u6295\u7968\u5185\u5BB9\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+    return;
+  }
+  try {
+    const presence = await recentPresence(session.user);
+    const denial = await operationAllowed(session.user, presence, table);
+    if (denial) {
+      response.status(403).json({ error: denial });
+      return;
+    }
+    const { error } = await getSupabaseAdmin().from("matti_poll_votes").upsert({
+      table_id: table.id,
+      user_id: session.user.id,
+      choice,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    if (error) throw new Error(`Supabase poll vote update failed: ${error.message}`);
+    response.status(200).json({ ok: true });
+  } catch (error) {
+    console.error("Poll vote API request failed", error);
+    response.status(503).json({ error: "\u6295\u7968\u3092\u4FDD\u5B58\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002" });
+  }
+}
+async function reportedChatMessage(messageId) {
+  const { data, error } = await getSupabaseAdmin().from("matti_http_chat_messages").select("user_id,table_id").eq("id", messageId).maybeSingle();
+  if (error) throw new Error(`Supabase reported message lookup failed: ${error.message}`);
+  return data;
+}
+async function reportHandler(request, response) {
+  if (request.method !== "POST") {
+    response.setHeader("Allow", "POST");
+    response.status(405).json({ error: "POST\u3067\u9001\u4FE1\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+    return;
+  }
+  const session = await authenticatedUser(request, response);
+  if (!session) return;
+  const body = parseBody(request.body);
+  const targetId = typeof body?.userId === "string" ? body.userId : "";
+  const messageId = typeof body?.messageId === "string" ? body.messageId : "";
+  try {
+    const message = await reportedChatMessage(messageId);
+    const target = await getSupabaseProfile(targetId);
+    const table = message ? tables.find((candidate) => candidate.id === message.table_id) : void 0;
+    if (!message || !target || !table || message.user_id !== target.id || target.id === session.user.id) {
+      response.status(400).json({ error: "\u901A\u5831\u5BFE\u8C61\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+      return;
+    }
+    const position = await recentPresence(session.user);
+    const denial = await operationAllowed(session.user, position, table);
+    if (denial) {
+      response.status(403).json({ error: denial });
+      return;
+    }
+    await persistReport({
+      reporter: session.user.nickname,
+      reportedNickname: target.nickname,
+      reason: "\u767A\u8A00\u3078\u306E\u901A\u5831",
+      reporterId: session.user.id,
+      targetUserId: target.id,
+      tableId: table.id
+    });
+    response.status(201).json({ ok: true });
+  } catch (error) {
+    console.error("Chat report API request failed", error);
+    response.status(503).json({ error: "\u901A\u5831\u3092\u4FDD\u5B58\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002" });
+  }
+}
+async function muteHandler(request, response) {
+  if (request.method !== "POST") {
+    response.setHeader("Allow", "POST");
+    response.status(405).json({ error: "POST\u3067\u9001\u4FE1\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+    return;
+  }
+  const session = await authenticatedUser(request, response);
+  if (!session) return;
+  const body = parseBody(request.body);
+  const targetId = typeof body?.userId === "string" ? body.userId : "";
+  const messageId = typeof body?.messageId === "string" ? body.messageId : "";
+  try {
+    const message = await reportedChatMessage(messageId);
+    const target = await getSupabaseProfile(targetId);
+    const table = message ? tables.find((candidate) => candidate.id === message.table_id) : void 0;
+    if (!message || !target || !table || message.user_id !== target.id) {
+      response.status(400).json({ error: "\u30DF\u30E5\u30FC\u30C8\u5BFE\u8C61\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+      return;
+    }
+    if (!canMuteTarget(session.user, target)) {
+      response.status(403).json({ error: "\u3053\u306E\u30E6\u30FC\u30B6\u30FC\u3092\u30DF\u30E5\u30FC\u30C8\u3059\u308B\u6A29\u9650\u304C\u3042\u308A\u307E\u305B\u3093\u3002" });
+      return;
+    }
+    const position = await recentPresence(session.user);
+    const denial = await operationAllowed(session.user, position, table);
+    if (denial) {
+      response.status(403).json({ error: denial });
+      return;
+    }
+    await updateSupabaseMute(target.id, new Date(Date.now() + 10 * 60 * 1e3));
+    response.status(200).json({ ok: true });
+  } catch (error) {
+    console.error("Chat moderation API request failed", error);
+    response.status(503).json({ error: "\u4E00\u6642\u30DF\u30E5\u30FC\u30C8\u3092\u8A2D\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002" });
+  }
+}
+async function communityHandler(request, response) {
+  const route = new URL(request.url || "/api/community", "https://matti.invalid").searchParams.get("route");
+  switch (route) {
+    case "chat":
+      await chatHandler(request, response);
+      return;
+    case "board":
+      await boardHandler(request, response);
+      return;
+    case "presence":
+      await presenceHandler(request, response);
+      return;
+    case "vote":
+      await voteHandler(request, response);
+      return;
+    case "profile":
+      await profileHandler(request, response);
+      return;
+    case "reports":
+      await reportHandler(request, response);
+      return;
+    case "mute":
+      await muteHandler(request, response);
+      return;
+    default:
+      response.status(404).json({ error: "API\u30EB\u30FC\u30C8\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002" });
+  }
+}
+function validOfficialUrl(value, hosts) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "https:" || !hosts.includes(url.hostname.toLowerCase()) || url.username || url.password) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+function normalizeInstagram(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const input = value.trim();
+  const candidate = /^https:\/\//iu.test(input) ? validOfficialUrl(input, ["instagram.com", "www.instagram.com"]) : /^[A-Za-z0-9._]{1,30}$/u.test(input.replace(/^@/u, "")) ? `https://www.instagram.com/${input.replace(/^@/u, "")}/` : null;
+  return candidate;
+}
+async function profileHandler(request, response) {
+  if (request.method !== "POST") {
+    response.setHeader("Allow", "POST");
+    response.status(405).json({ error: "POST\u3067\u9001\u4FE1\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+    return;
+  }
+  const session = await authenticatedUser(request, response);
+  if (!session) return;
+  const body = parseBody(request.body);
+  const bandName = typeof body?.bandName === "string" ? body.bandName.trim() : "";
+  const activityArea = typeof body?.activityArea === "string" ? body.activityArea.trim() : "";
+  const tagline = typeof body?.tagline === "string" ? body.tagline.trim() : "";
+  if (bandName.length > 40 || activityArea.length > 60 || tagline.length > 120) {
+    response.status(400).json({ error: "\u540D\u523A\u306E\u5404\u9805\u76EE\u306E\u6587\u5B57\u6570\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+    return;
+  }
+  const instagram = normalizeInstagram(body?.officialInstagram);
+  const officialX = body?.officialX ? validOfficialUrl(body.officialX, ["x.com", "www.x.com", "twitter.com", "www.twitter.com"]) : null;
+  const officialYouTube = body?.officialYouTube ? validOfficialUrl(body.officialYouTube, ["youtube.com", "www.youtube.com", "youtu.be", "www.youtu.be"]) : null;
+  if (body?.officialInstagram && !instagram || body?.officialX && !officialX || body?.officialYouTube && !officialYouTube) {
+    response.status(400).json({ error: "\u516C\u5F0FSNS\u306B\u306FInstagram\u30FBX\u30FBYouTube\u306EHTTPS URL\u307E\u305F\u306FInstagram ID\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+    return;
+  }
+  try {
+    const { data, error } = await getSupabaseAdmin().from("matti_profiles").update({
+      favorite_band: bandName,
+      bio: tagline,
+      activity_area: activityArea,
+      official_instagram_url: instagram,
+      official_x_url: officialX,
+      official_youtube_url: officialYouTube,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString()
+    }).eq("user_id", session.user.id).select("user_id").maybeSingle();
+    if (error) throw new Error(`Supabase profile update failed: ${error.message}`);
+    if (!data) {
+      response.status(404).json({ error: "\u30D7\u30ED\u30D5\u30A3\u30FC\u30EB\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002" });
+      return;
+    }
+    response.status(200).json({ ok: true });
+  } catch (error) {
+    console.error("Profile API update failed", error);
+    response.status(503).json({ error: "\u540D\u523A\u3092\u4FDD\u5B58\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002" });
+  }
+}
 export {
-  chatHandler as default
+  communityHandler as default
 };
