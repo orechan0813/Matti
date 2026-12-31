@@ -1,6 +1,7 @@
 import type { BoardPost, CafeTable, PlayerAvatar, User } from "./types";
 import { roomToCanvas, type RoomPoint } from "./room-geometry";
 import type { RoomAssets } from "./room-assets";
+import { getTableTopicSummary } from "./room-topic";
 
 interface RoomAvatar extends Pick<PlayerAvatar, "nickname" | "avatarId" | "x" | "y" | "direction" | "movingUntil" | "sittingTableId"> {
   isMoving?: boolean;
@@ -319,6 +320,59 @@ function drawRug(ctx: CanvasRenderingContext2D, x: number, y: number): void {
   }
 }
 
+function drawTopicBubble(ctx: CanvasRenderingContext2D, x: number, rugTop: number, topic: string): void {
+  const maxWidth = 232;
+  const paddingX = 12;
+  const paddingY = 8;
+  const lineHeight = 14;
+  ctx.font = "bold 11px sans-serif";
+  const lines: string[] = [];
+  let line = "";
+  for (const character of Array.from(topic)) {
+    const next = line + character;
+    if (line && ctx.measureText(next).width > maxWidth - paddingX * 2) {
+      lines.push(line);
+      line = character;
+    } else {
+      line = next;
+    }
+  }
+  if (line) lines.push(line);
+  if (lines.length > 2) {
+    lines.length = 2;
+    lines[1] = `${Array.from(lines[1]).slice(0, 15).join("")}…`;
+  }
+  const width = Math.min(maxWidth, Math.max(148, ...lines.map((text) => ctx.measureText(text).width + paddingX * 2)));
+  const height = lines.length * lineHeight + paddingY * 2;
+  const left = x - width / 2;
+  const top = rugTop - height - 13;
+
+  ctx.save();
+  ctx.shadowColor = "rgba(25, 16, 13, .58)";
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 3;
+  ctx.shadowOffsetY = 4;
+  ctx.fillStyle = "#39251e";
+  ctx.strokeStyle = "#e0b66f";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(left, top, width, height, 8);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x - 7, top + height - 1);
+  ctx.lineTo(x, rugTop - 1);
+  ctx.lineTo(x + 7, top + height - 1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#fff0cb";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  lines.forEach((text, index) => ctx.fillText(text, x, top + paddingY + lineHeight * (index + .5)));
+  ctx.restore();
+}
+
 function drawStoolImage(ctx: CanvasRenderingContext2D, image: HTMLCanvasElement, point: RoomPoint, width: number, height: number): void {
   ctx.fillStyle = "rgba(43, 25, 21, .42)";
   ctx.beginPath();
@@ -351,9 +405,7 @@ function drawTable(ctx: CanvasRenderingContext2D, table: CafeTable, assets: Room
   ctx.font = "bold 8px monospace";
   ctx.textAlign = "center";
   ctx.fillText("お題・2択", center.x, center.y - 9);
-  ctx.fillStyle = "#efe2bf";
-  ctx.font = "bold 10px monospace";
-  ctx.fillText(table.name, center.x, center.y - 40);
+  drawTopicBubble(ctx, center.x, center.y - 48, getTableTopicSummary(table));
   ctx.textAlign = "left";
 }
 

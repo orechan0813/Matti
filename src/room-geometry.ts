@@ -9,10 +9,17 @@ export const DEFAULT_ROOM_TABLES: RoomPoint[] = [
   { x: 47, y: 70 }
 ];
 
-const FIXED_FURNITURE: Array<RoomPoint & { radiusX: number; radiusY: number }> = [
-  { x: 15, y: 19, radiusX: 6, radiusY: 7 },
-  { x: 13, y: 78, radiusX: 6, radiusY: 6 },
-  { x: 87, y: 76, radiusX: 6, radiusY: 7 }
+type CollisionShape = RoomPoint & { radiusX: number; radiusY: number };
+const TABLE_RADIUS = { radiusX: 7.5, radiusY: 11.5 };
+const STOOL_OFFSETS: RoomPoint[] = [
+  { x: -8, y: 0 }, { x: 8, y: 0 }, { x: -7, y: 9 },
+  { x: 7, y: 9 }, { x: -7, y: -9 }, { x: 7, y: -9 }
+];
+const FIXED_FURNITURE: CollisionShape[] = [
+  { x: 15, y: 19, radiusX: 10, radiusY: 7 },
+  { x: 13, y: 78, radiusX: 3.2, radiusY: 2.7 },
+  { x: 17.2, y: 78.5, radiusX: 2.6, radiusY: 2.1 },
+  { x: 87, y: 76, radiusX: 4.1, radiusY: 2.6 }
 ];
 
 function collidesWithEllipse(
@@ -26,13 +33,50 @@ function collidesWithEllipse(
   return dx * dx + dy * dy < 1;
 }
 
+function tableCollisionShapes(roomTables: RoomPoint[]): CollisionShape[] {
+  return roomTables.flatMap((table) => [
+    { ...table, ...TABLE_RADIUS },
+    ...STOOL_OFFSETS.map((offset) => ({
+      x: table.x + offset.x,
+      y: table.y + offset.y,
+      radiusX: 2.5,
+      radiusY: 4.7
+    }))
+  ]);
+}
+
+function isWithinRoom(point: RoomPoint): boolean {
+  return point.x >= 4 && point.x <= 96 && point.y >= 10 && point.y <= 94;
+}
+
+function collidingShapes(point: RoomPoint, roomTables: RoomPoint[]): CollisionShape[] {
+  return [...FIXED_FURNITURE, ...tableCollisionShapes(roomTables)]
+    .filter((shape) => collidesWithEllipse(point, shape, shape.radiusX, shape.radiusY));
+}
+
 export function canOccupyRoomPosition(
   point: RoomPoint,
   roomTables: RoomPoint[] = DEFAULT_ROOM_TABLES
 ): boolean {
-  if (point.x < 4 || point.x > 96 || point.y < 10 || point.y > 94) return false;
-  if (FIXED_FURNITURE.some((item) => collidesWithEllipse(point, item, item.radiusX, item.radiusY))) return false;
-  return !roomTables.some((table) => collidesWithEllipse(point, table, 13, 9.5));
+  return isWithinRoom(point) && collidingShapes(point, roomTables).length === 0;
+}
+
+export function isNearTableSeat(point: RoomPoint, table: RoomPoint): boolean {
+  return Math.hypot((point.x - table.x) * 1.1, point.y - table.y) < 16;
+}
+
+function mayEscapeCurrentShape(point: RoomPoint, candidate: RoomPoint, roomTables: RoomPoint[]): boolean {
+  const blockers = collidingShapes(point, roomTables);
+  const nextBlockers = collidingShapes(candidate, roomTables);
+  const entersNewShape = nextBlockers.some((nextShape) =>
+    !blockers.some((shape) => shape.x === nextShape.x && shape.y === nextShape.y
+      && shape.radiusX === nextShape.radiusX && shape.radiusY === nextShape.radiusY)
+  );
+  return blockers.length > 0 && !entersNewShape && blockers.every((shape) => {
+    const oldDistance = ((point.x - shape.x) / shape.radiusX) ** 2 + ((point.y - shape.y) / shape.radiusY) ** 2;
+    const newDistance = ((candidate.x - shape.x) / shape.radiusX) ** 2 + ((candidate.y - shape.y) / shape.radiusY) ** 2;
+    return newDistance > oldDistance;
+  });
 }
 
 export function moveRoomPosition(
@@ -40,22 +84,33 @@ export function moveRoomPosition(
   delta: RoomPoint,
   roomTables: RoomPoint[] = DEFAULT_ROOM_TABLES
 ): RoomPoint {
-  const candidate = {
-    x: Math.max(4, Math.min(96, previous.x + delta.x)),
-    y: Math.max(10, Math.min(94, previous.y + delta.y))
-  };
-  if (canOccupyRoomPosition(candidate, roomTables)) return candidate;
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(delta.x), Math.abs(delta.y)) / .75));
+  let position = previous;
+  for (let step = 0; step < steps; step++) {
+    const next = {
+      x: Math.max(4, Math.min(96, position.x + delta.x / steps)),
+      y: Math.max(10, Math.min(94, position.y + delta.y / steps))
+    };
+    if (canOccupyRoomPosition(next, roomTables) || mayEscapeCurrentShape(position, next, roomTables)) {
+      position = next;
+      continue;
+    }
 
-  const horizontal = { x: candidate.x, y: previous.y };
-  const vertical = { x: previous.x, y: candidate.y };
-  const horizontalOpen = canOccupyRoomPosition(horizontal, roomTables);
-  const verticalOpen = canOccupyRoomPosition(vertical, roomTables);
-  if (horizontalOpen && verticalOpen) {
-    return Math.abs(delta.x) >= Math.abs(delta.y) ? horizontal : vertical;
+    const horizontal = { x: next.x, y: position.y };
+    const vertical = { x: position.x, y: next.y };
+    const horizontalOpen = canOccupyRoomPosition(horizontal, roomTables) ||
+      mayEscapeCurrentShape(position, horizontal, roomTables);
+    const verticalOpen = canOccupyRoomPosition(vertical, roomTables) ||
+      mayEscapeCurrentShape(position, vertical, roomTables);
+    if (horizontalOpen && verticalOpen) {
+      position = Math.abs(delta.x) >= Math.abs(delta.y) ? horizontal : vertical;
+    } else if (horizontalOpen) {
+      position = horizontal;
+    } else if (verticalOpen) {
+      position = vertical;
+    }
   }
-  if (horizontalOpen) return horizontal;
-  if (verticalOpen) return vertical;
-  return previous;
+  return position;
 }
 
 export function roomToCanvas(point: RoomPoint, width: number, height: number): RoomPoint {

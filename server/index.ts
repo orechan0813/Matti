@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import { Server } from "socket.io";
-import { makePatrolSummary, makeTopic } from "./ai.ts";
+import { makeConversationSummary, makePatrolSummary } from "./ai.ts";
 import { moveRoomPosition } from "../src/room-geometry.ts";
 import { adminRoomOverrideHandler } from "./admin-room-override.ts";
 import { joinHandler } from "./join-handler.ts";
@@ -954,6 +954,14 @@ io.on("connection", (socket) => {
     if (seats.has(user.id) || seats.size < 6) {
       seats.add(user.id);
       activeSeats.set(tableId, seats);
+      const leftSide = position.x < table.x;
+      const seatPosition = { x: table.x + (leftSide ? -7 : 7), y: table.y + 9 };
+      playerPositions.set(socket.id, seatPosition);
+      socket.broadcast.emit("player:moved", {
+        id: user.id,
+        ...seatPosition,
+        direction: leftSide ? "right" : "left"
+      });
       socket.join(`table:${tableId}`);
       socket.to(`table:${tableId}`).emit("table:seats", { tableId, count: seats.size });
       socket.broadcast.emit("player:sit", { id: user.id, tableId });
@@ -1018,7 +1026,7 @@ io.on("connection", (socket) => {
       table.lastTopicAt = Date.now();
       const currentEpoch = chatEpoch;
       try {
-        const topic = await makeTopic(table);
+        const topic = await makeConversationSummary(table.messages.slice(-10).map((message) => message.body));
         if (topic && currentEpoch === chatEpoch && await isRoomOpenForSchool(user.schoolName)) {
           table.currentTopic = topic;
           try {

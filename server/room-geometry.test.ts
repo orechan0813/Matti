@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canOccupyRoomPosition, canvasToRoom, moveRoomPosition, roomToCanvas } from "../src/room-geometry.ts";
+import { canOccupyRoomPosition, canvasToRoom, isNearTableSeat, moveRoomPosition, roomToCanvas } from "../src/room-geometry.ts";
 
 test("room movement cannot pass through tables, fixed furniture, or wall bounds", () => {
   assert.equal(canOccupyRoomPosition({ x: 27, y: 34 }), false);
@@ -23,4 +23,26 @@ test("floor projection round-trips table and avatar logical positions", () => {
 
 test("vertical movement keeps the projected x coordinate unchanged", () => {
   assert.equal(roomToCanvas({ x: 48, y: 20 }, 1000, 620).x, roomToCanvas({ x: 48, y: 80 }, 1000, 620).x);
+});
+
+test("table collision shapes cover the table and all six stools while seats remain approachable", () => {
+  const table = { x: 27, y: 34 };
+  assert.equal(canOccupyRoomPosition(table), false);
+  for (const stool of [
+    { x: 19, y: 34 }, { x: 35, y: 34 }, { x: 20, y: 43 },
+    { x: 34, y: 43 }, { x: 20, y: 25 }, { x: 34, y: 25 }
+  ]) {
+    assert.equal(canOccupyRoomPosition(stool), false);
+  }
+  assert.equal(isNearTableSeat({ x: 17, y: 42 }, table), true);
+  assert.equal(isNearTableSeat({ x: 4, y: 50 }, table), false);
+});
+
+test("diagonal movement slides along a table edge and can leave an occupied stool", () => {
+  const slid = moveRoomPosition({ x: 16, y: 34 }, { x: 10, y: 10 });
+  assert.ok(slid.x < 20);
+  assert.ok(slid.y > 39.5);
+
+  const leftSeat = { x: 19, y: 43 };
+  assert.ok(moveRoomPosition(leftSeat, { x: -2, y: 0 }).x < leftSeat.x);
 });

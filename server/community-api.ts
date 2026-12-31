@@ -1,13 +1,17 @@
 import {
+  claimSupabaseTopicUpdate,
   getSupabaseAdmin,
   getSupabaseProfile,
   getMutedUntil,
   getSupabaseProfiles,
+  getSupabaseTopics,
   persistReport,
   recordSupabaseSafetyEvent,
   updateSupabaseMute,
+  updateSupabaseTopicIfUnchanged,
   validateSupabaseSession
 } from "./supabase.ts";
+import { makeConversationSummary } from "./ai.ts";
 import { hash, tables } from "./store.ts";
 import { isMessageSafe, redactSafetyExcerpt } from "./safety.ts";
 import { isRoomOpenFor, isWithinRoomHours } from "./room-hours.ts";
@@ -140,6 +144,42 @@ function mapChatRow(row: {
   };
 }
 
+async function refreshHttpChatTopic(tableId: string): Promise<string | null> {
+  const topicRow = (await getSupabaseTopics()).find((topic) => topic.id === tableId);
+  if (!topicRow) return null;
+  const currentTopic = topicRow.current_topic;
+  const updatedAt = topicRow.topic_updated_at;
+  if (updatedAt && Date.now() - Date.parse(updatedAt) < 60_000) return currentTopic;
+
+  const since = updatedAt || tokyoDayStart();
+  const { data, error } = await getSupabaseAdmin().from("matti_http_chat_messages")
+    .select("body,created_at")
+    .eq("table_id", tableId)
+    .gte("created_at", since)
+    .order("created_at", { ascending: false })
+    .limit(10);
+  if (error) throw new Error(`Supabase chat summary load failed: ${error.message}`);
+  if (!data || data.length < 5) return currentTopic;
+
+  const claimedAt = await claimSupabaseTopicUpdate(tableId, updatedAt);
+  if (!claimedAt) {
+    return (await getSupabaseTopics()).find((topic) => topic.id === tableId)?.current_topic || currentTopic;
+  }
+  const summary = await makeConversationSummary(data.reverse().map((row) => row.body));
+  if (!summary) return currentTopic;
+  const updated = await updateSupabaseTopicIfUnchanged(tableId, claimedAt, summary);
+  if (!updated) {
+    return (await getSupabaseTopics()).find((topic) => topic.id === tableId)?.current_topic || currentTopic;
+  }
+  const table = tables.find((candidate) => candidate.id === tableId);
+  if (table) {
+    table.currentTopic = summary;
+    table.lastTopicAt = Date.now();
+    table.messagesSinceTopic = 0;
+  }
+  return summary;
+}
+
 export async function chatHandler(request: ApiRequest, response: ApiResponse): Promise<void> {
   if (request.method !== "GET" && request.method !== "POST") {
     response.setHeader("Allow", "GET, POST");
@@ -174,7 +214,13 @@ export async function chatHandler(request: ApiRequest, response: ApiResponse): P
         .order("created_at", { ascending: false })
         .limit(50);
       if (error) throw new Error(`Supabase chat history load failed: ${error.message}`);
-      response.status(200).json({ messages: (data || []).reverse().map(mapChatRow) });
+      let currentTopic: string | null = null;
+      try {
+        currentTopic = await refreshHttpChatTopic(table.id);
+      } catch (topicError) {
+        console.error("HTTP chat topic refresh failed", topicError);
+      }
+      response.status(200).json({ messages: (data || []).reverse().map(mapChatRow), currentTopic });
       return;
     }
 

@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { io, type Socket } from "socket.io-client";
 import type { BoardPost, CafeTable, ChatMessage, PlayerAvatar, Report, RoomState, User } from "./types";
 import { getAvatarIdForProfile, type AvatarDirection, type AvatarGender } from "./avatar";
-import { canvasToRoom, moveRoomPosition } from "./room-geometry";
+import { canvasToRoom, isNearTableSeat, moveRoomPosition } from "./room-geometry";
 import { drawCafeRoom, isBoardHit } from "./room-art";
 import { loadRoomAssets, type RoomAssets } from "./room-assets";
+import { getTableTopicSummary } from "./room-topic";
 
 type Screen = "cafe" | "board" | "cards" | "admin" | "advisor";
 type Position = { x: number; y: number };
@@ -561,27 +562,37 @@ function CafeCanvas({ position, tables, boards, user, players, sittingTableId, m
   </>;
 }
 
-function ChatPanel({ table, messages, user, token, socket, sitting, onClose, onSittingChange, onMessageSent, onHistoryLoaded, refresh }: {
+function ChatPanel({ table, messages, user, token, socket, onClose, onMessageSent, onHistoryLoaded, onTopicUpdated, refresh }: {
   table: CafeTable; messages: ChatMessage[]; user: User; token: string; socket: Socket | null;
-  sitting: boolean; onClose: () => void; onSittingChange: (sitting: boolean) => void;
+  onClose: () => void;
   onMessageSent: (message: ChatMessage | null, temporaryId?: string) => void;
-  onHistoryLoaded: (tableId: string, history: ChatMessage[]) => void; refresh: () => void;
+  onHistoryLoaded: (tableId: string, history: ChatMessage[]) => void;
+  onTopicUpdated: (tableId: string, topic: string) => void; refresh: () => void;
 }) {
   const [text, setText] = useState("");
   const [notice, setNotice] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const sitAfterJoining = () => socket?.emit("table:sit", table.id, true);
+    socket?.once("table:history", sitAfterJoining);
     socket?.emit("table:join", table.id);
-    return () => { socket?.emit("table:leave"); };
+    return () => {
+      socket?.off("table:history", sitAfterJoining);
+      socket?.emit("table:leave");
+    };
   }, [table.id, socket]);
 
   useEffect(() => {
     if (!import.meta.env.PROD) return;
     let active = true;
     const loadHistory = () => {
-      void request<{ messages: ChatMessage[] }>(`/api/chat?tableId=${encodeURIComponent(table.id)}`, token)
-        .then((result) => { if (active) onHistoryLoaded(table.id, result.messages); })
+      void request<{ messages: ChatMessage[]; currentTopic?: string | null }>(`/api/chat?tableId=${encodeURIComponent(table.id)}`, token)
+        .then((result) => {
+          if (!active) return;
+          onHistoryLoaded(table.id, result.messages);
+          if (result.currentTopic) onTopicUpdated(table.id, result.currentTopic);
+        })
         .catch((error: unknown) => {
           if (active && !(error instanceof ApiRequestError && error.status === 403)) {
             console.error("Chat history polling failed", error);
@@ -594,7 +605,7 @@ function ChatPanel({ table, messages, user, token, socket, sitting, onClose, onS
       active = false;
       window.clearInterval(timer);
     };
-  }, [table.id, token, onHistoryLoaded]);
+  }, [table.id, token, onHistoryLoaded, onTopicUpdated]);
 
   useEffect(() => {
     const element = listRef.current;
@@ -670,21 +681,14 @@ function ChatPanel({ table, messages, user, token, socket, sitting, onClose, onS
   const moderator = user.role === "moderator" || user.role === "admin";
   const pollTotal = table.poll.votes[0] + table.poll.votes[1];
   return <section className="chat-panel pixel-frame">
-    <header className="panel-title"><div><span className="live-dot" />{table.name}テーブル <span className="seat-note">6席・立ち見OK</span></div><button className="icon-button" aria-label="チャットを閉じる" onClick={onClose}>×</button></header>
+    <header className="panel-title chat-panel-header"><div><span className="live-dot" />{getTableTopicSummary(table)} <span className="seat-note">テーブルの話題</span></div><button className="leave-seat-button" onClick={onClose}>席を立つ</button></header>
     <div className="poll-card">
       <div className="section-label">みんなの2択</div><strong>{table.poll.question}</strong>
       <div className="poll-options">{table.poll.options.map((option, index) => <button key={option} disabled={table.poll.voted !== undefined} className={table.poll.voted === index ? "voted" : ""} onClick={() => void vote(index)}>
         {option}<small>{pollTotal ? ` ${table.poll.votes[index]}票` : " 投票"}</small>
       </button>)}</div>
     </div>
-    <div className="topic-prompt">{table.currentTopic
-      ? <>📌 いまの話題 <b>{table.currentTopic}</b></>
-      : <>🃏 お題カード <b>{table.poll.question}</b><span>気軽にひとことどうぞ</span></>}</div>
-    <button className={`sit-button ${sitting ? "is-sitting" : ""}`} onClick={() => {
-      const next = !sitting;
-      onSittingChange(next);
-      socket?.emit("table:sit", table.id, next);
-    }}>{sitting ? "席を立つ" : "椅子に座る"}　{!sitting && "🪑"}</button>
+    <div className="topic-prompt">🃏 お題カード <b>{table.poll.question}</b><span>気軽にひとことどうぞ</span></div>
     <div className="chat-messages" ref={listRef}>
       {!messages.length && <p className="empty-chat">まだ会話はありません。お題から始めてみよう 🎸</p>}
       {messages.map((message) => <article className={`chat-message ${message.user.id === user.id ? "own-message" : ""}`} key={message.id}>
@@ -1205,7 +1209,6 @@ function MattiApp() {
   const [walkTarget, setWalkTarget] = useState<Position | null>(null);
   const keys = useRef(new Set<string>());
   const { room, setRoom, messages, players, socket, appendMessage, replaceHistory } = useRoom(token, setUser);
-  const dismissedTable = useRef<string | null>(null);
   const selectedTable = room?.tables.find((table) => table.id === selectedId) || null;
   const presenceSnapshot = useRef({ position, facing, sittingTableId });
   const initialPositionSynced = useRef(false);
@@ -1222,8 +1225,15 @@ function MattiApp() {
     setPosition({ x: presence.x, y: presence.y });
     setFacing(presence.direction);
     setSittingTableId(presence.sittingTableId || null);
+    setSelectedId(presence.sittingTableId || null);
     initialPositionSynced.current = true;
   }, [players, user]);
+
+  const updateRoomTopic = useCallback((tableId: string, currentTopic: string) => {
+    setRoom((current) => current
+      ? { ...current, tables: current.tables.map((table) => table.id === tableId ? { ...table, currentTopic } : table) }
+      : current);
+  }, [setRoom]);
 
   useEffect(() => {
     if (!token || !room?.open) return;
@@ -1264,10 +1274,14 @@ function MattiApp() {
   }, [screen, user]);
 
   useEffect(() => {
-    const reset = () => setSelectedId(null);
+    const reset = () => {
+      setSelectedId(null);
+      setSittingTableId(null);
+      socket.current?.emit("table:leave");
+    };
     window.addEventListener("matti:daily-reset", reset);
     return () => window.removeEventListener("matti:daily-reset", reset);
-  }, []);
+  }, [socket]);
 
   useEffect(() => {
     const keyDown = (event: KeyboardEvent) => {
@@ -1277,8 +1291,7 @@ function MattiApp() {
         if ((event.target as HTMLElement).tagName === "INPUT" || (event.target as HTMLElement).tagName === "TEXTAREA") return;
         event.preventDefault(); keys.current.add(key);
         setWalkTarget(null);
-        dismissedTable.current = selectedId;
-        if (selectedId) {
+        if (selectedId || sittingTableId) {
           setSelectedId(null);
           setSittingTableId(null);
           socket.current?.emit("table:leave");
@@ -1289,7 +1302,7 @@ function MattiApp() {
     window.addEventListener("keydown", keyDown);
     window.addEventListener("keyup", keyUp);
     return () => { window.removeEventListener("keydown", keyDown); window.removeEventListener("keyup", keyUp); };
-  }, [screen, selectedId, socket]);
+  }, [screen, selectedId, sittingTableId, socket]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1326,13 +1339,6 @@ function MattiApp() {
     return () => window.clearInterval(timer);
   }, [joystick, walkTarget, position, socket]);
 
-  useEffect(() => {
-    if (!room || !user || selectedId || screen !== "cafe") return;
-    const near = room.tables.find((table) => Math.hypot((table.x - position.x) * 1.1, table.y - position.y) < 13);
-    if (dismissedTable.current && near?.id !== dismissedTable.current) dismissedTable.current = null;
-    if (near && near.id !== dismissedTable.current) setSelectedId(near.id);
-  }, [position, room, selectedId, screen, user]);
-
   function join(nextToken: string, nextUser: User) {
     localStorage.setItem("matti-session", nextToken);
     setToken(nextToken);
@@ -1367,7 +1373,20 @@ function MattiApp() {
     setWalkTarget(null);
     setSelectedId(null);
     setSittingTableId(null);
-    dismissedTable.current = selectedId;
+    socket.current?.emit("table:leave");
+  }
+
+  function sitAtTable(table: CafeTable) {
+    if (!room?.open || !isNearTableSeat(position, table)) return;
+    const leftSide = position.x < table.x;
+    setPosition({ x: table.x + (leftSide ? -7 : 7), y: table.y + 9 });
+    setSelectedId(table.id);
+    setSittingTableId(table.id);
+  }
+
+  function leaveTable() {
+    setSelectedId(null);
+    setSittingTableId(null);
     socket.current?.emit("table:leave");
   }
 
@@ -1377,7 +1396,7 @@ function MattiApp() {
 
   const isStaff = user.role === "moderator" || user.role === "admin";
   const currentTable = selectedTable;
-  const nearbyTable = room?.tables.find((table) => Math.hypot((table.x - position.x) * 1.1, table.y - position.y) < 13) || null;
+  const nearbyTable = room?.tables.find((table) => isNearTableSeat(position, table)) || null;
   const nearBoard = Math.hypot((position.x - 83) * 1.1, position.y - 14) < 12;
   return <main className="app-shell">
     <div className="watermark" aria-hidden="true">{Array.from({ length: 10 }, (_, index) => <span key={index}>{user.schoolName}　{user.id}</span>)}</div>
@@ -1418,40 +1437,22 @@ function MattiApp() {
           aria-label="移動ジョイスティック"><span style={{ transform: `translate(${joystick.x * 20}px, ${joystick.y * 20}px)` }} /></button>}
         <div className="move-hint">WASD / 矢印キー で移動</div>
         <div className="mobile-action-dock">
-          <button type="button" disabled={!nearbyTable && !currentTable} onClick={() => {
-            const table = currentTable || nearbyTable;
+          <button type="button" disabled={!nearbyTable && !sittingTableId} onClick={() => {
+            const table = sittingTableId ? currentTable : nearbyTable;
             if (!table) return;
-            if (currentTable) {
-              const nextSitting = sittingTableId !== currentTable.id;
-              if (nextSitting) {
-                const leftSide = position.x < currentTable.x;
-                setPosition({ x: currentTable.x + (leftSide ? -8 : 8), y: currentTable.y + 8 });
-              }
-              setSittingTableId(nextSitting ? currentTable.id : null);
-              socket.current?.emit("table:sit", currentTable.id, nextSitting);
-            } else {
-              setSelectedId(table.id);
-            }
+            if (sittingTableId === table.id) leaveTable();
+            else sitAtTable(table);
           }}><span aria-hidden="true">🪑</span><small>{currentTable && sittingTableId === currentTable.id ? "席を立つ" : "調べる / 座る"}</small></button>
-          <button type="button" disabled={!nearbyTable && !currentTable} onClick={() => {
-            const table = currentTable || nearbyTable;
-            if (table) setSelectedId(table.id);
+          <button type="button" disabled={!nearbyTable && !sittingTableId} onClick={() => {
+            const table = sittingTableId ? currentTable : nearbyTable;
+            if (table) sitAtTable(table);
           }}><span aria-hidden="true">◆</span><small>2択アンケート</small></button>
           <button type="button" onClick={() => navigate("board")}><span aria-hidden="true">▤</span><small>黒板</small></button>
           <button type="button" onClick={() => navigate("cards")}><span aria-hidden="true">♬</span><small>名刺</small></button>
         </div>
         {nearBoard && room?.open && <button className="nearby-prompt board-prompt" onClick={() => navigate("board")}>掲示板を見る</button>}
-        {currentTable && room?.open && <button className="nearby-prompt" onClick={() => setSelectedId(currentTable.id)}>💬 {currentTable.name}の会話に参加</button>}
-        {currentTable && room?.open && <ChatPanel table={currentTable} messages={messages[currentTable.id] || []} user={user} token={token} socket={socket.current} sitting={sittingTableId === currentTable.id} onMessageSent={appendMessage} onHistoryLoaded={replaceHistory} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} onClose={() => {
-          dismissedTable.current = currentTable.id;
-          setSelectedId(null); setSittingTableId(null); socket.current?.emit("table:leave");
-        }} onSittingChange={(sitting) => {
-          if (sitting) {
-            const leftSide = position.x < currentTable.x;
-            setPosition({ x: currentTable.x + (leftSide ? -8 : 8), y: currentTable.y + 8 });
-          }
-          setSittingTableId(sitting ? currentTable.id : null);
-        }} />}
+        {nearbyTable && room?.open && sittingTableId !== nearbyTable.id && <button className="nearby-prompt seat-prompt" onClick={() => sitAtTable(nearbyTable)}>💬 このテーブルの椅子に座る</button>}
+        {currentTable && sittingTableId === currentTable.id && room?.open && <ChatPanel table={currentTable} messages={messages[currentTable.id] || []} user={user} token={token} socket={socket.current} onMessageSent={appendMessage} onHistoryLoaded={replaceHistory} onTopicUpdated={updateRoomTopic} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} onClose={leaveTable} />}
       </div>
       <aside className="side-rail">
         <section className="rail-card welcome-rail"><span className="eyebrow">TODAY IN THE ROOM</span><h2>気軽に、音楽の話。</h2><p>話題カードやテーブルの投票から、ゆっくり始めてみよう。</p><div className="rail-divider" /><span className="schedule-label">OPENING HOURS</span><b>水・土　20:30 — 21:30</b><small>営業中はいつでも出入り自由</small></section>

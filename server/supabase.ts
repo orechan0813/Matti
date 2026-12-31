@@ -598,6 +598,39 @@ export async function updateSupabaseTopic(tableId: string, topic: string): Promi
   if (!data) throw new Error(`Supabase table topic update failed: table ${tableId} not found.`);
 }
 
+export async function updateSupabaseTopicIfUnchanged(
+  tableId: string,
+  expectedUpdatedAt: string | null,
+  topic: string
+): Promise<boolean> {
+  let query = getSupabaseAdmin()
+    .from("matti_tables")
+    .update({ current_topic: topic, topic_updated_at: new Date().toISOString() })
+    .eq("id", tableId);
+  query = expectedUpdatedAt
+    ? query.eq("topic_updated_at", expectedUpdatedAt)
+    : query.is("topic_updated_at", null);
+  const { data, error } = await query.select("id").maybeSingle();
+  throwIfError(error, "conditional table topic update");
+  return Boolean(data);
+}
+
+export async function claimSupabaseTopicUpdate(
+  tableId: string,
+  expectedUpdatedAt: string | null
+): Promise<string | null> {
+  let query = getSupabaseAdmin()
+    .from("matti_tables")
+    .update({ topic_updated_at: new Date().toISOString() })
+    .eq("id", tableId);
+  query = expectedUpdatedAt
+    ? query.eq("topic_updated_at", expectedUpdatedAt)
+    : query.is("topic_updated_at", null);
+  const { data, error } = await query.select("topic_updated_at").maybeSingle();
+  throwIfError(error, "table topic update claim");
+  return data?.topic_updated_at || null;
+}
+
 export async function clearSupabaseDailyChatState(): Promise<void> {
   const supabase = getSupabaseAdmin();
   const [resetResult, httpChatResult, pollVoteResult] = await Promise.all([
