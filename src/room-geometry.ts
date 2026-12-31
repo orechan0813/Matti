@@ -4,14 +4,14 @@ export interface RoomPoint {
 }
 
 export const DEFAULT_ROOM_TABLES: RoomPoint[] = [
-  { x: 27, y: 34 },
+  { x: 35, y: 38 },
   { x: 67, y: 35 },
   { x: 47, y: 70 }
 ];
 
 type CollisionShape = RoomPoint & { radiusX: number; radiusY: number };
 const TABLE_RADIUS = { radiusX: 7.5, radiusY: 11.5 };
-const STOOL_OFFSETS: RoomPoint[] = [
+export const TABLE_STOOL_OFFSETS: readonly RoomPoint[] = [
   { x: -8, y: 0 }, { x: 8, y: 0 }, { x: -7, y: 9 },
   { x: 7, y: 9 }, { x: -7, y: -9 }, { x: 7, y: -9 }
 ];
@@ -36,7 +36,7 @@ function collidesWithEllipse(
 function tableCollisionShapes(roomTables: RoomPoint[]): CollisionShape[] {
   return roomTables.flatMap((table) => [
     { ...table, ...TABLE_RADIUS },
-    ...STOOL_OFFSETS.map((offset) => ({
+    ...TABLE_STOOL_OFFSETS.map((offset) => ({
       x: table.x + offset.x,
       y: table.y + offset.y,
       radiusX: 2.5,
@@ -66,7 +66,7 @@ export function isNearTableSeat(point: RoomPoint, table: RoomPoint): boolean {
 }
 
 export function getTableSeatPosition(point: RoomPoint, table: RoomPoint): RoomPoint {
-  return STOOL_OFFSETS
+  return TABLE_STOOL_OFFSETS
     .map((offset) => ({ x: table.x + offset.x, y: table.y + offset.y }))
     .reduce((nearest, seat) =>
       Math.hypot((seat.x - point.x) * 1.1, seat.y - point.y)

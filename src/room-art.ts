@@ -1,5 +1,5 @@
 import type { BoardPost, CafeTable, PlayerAvatar, User } from "./types";
-import { roomToCanvas, type RoomPoint } from "./room-geometry";
+import { roomToCanvas, TABLE_STOOL_OFFSETS, type RoomPoint } from "./room-geometry";
 import type { RoomAssets } from "./room-assets";
 import { getTableTopicSummary } from "./room-topic";
 
@@ -319,11 +319,11 @@ function drawRug(ctx: CanvasRenderingContext2D, x: number, y: number): void {
 }
 
 function drawTopicBubble(ctx: CanvasRenderingContext2D, x: number, rugTop: number, topic: string): void {
-  const maxWidth = 232;
+  const maxWidth = 250;
   const paddingX = 12;
-  const paddingY = 8;
-  const lineHeight = 14;
-  ctx.font = "bold 11px sans-serif";
+  const paddingY = 6;
+  const lineHeight = 12;
+  ctx.font = "bold 10px sans-serif";
   const lines: string[] = [];
   let line = "";
   for (const character of Array.from(topic)) {
@@ -336,6 +336,14 @@ function drawTopicBubble(ctx: CanvasRenderingContext2D, x: number, rugTop: numbe
     }
   }
   if (line) lines.push(line);
+  if (lines.length > 1 && /^[！!?。』」…]+$/u.test(lines[lines.length - 1])) {
+    const previousLine = Array.from(lines[lines.length - 2]);
+    const movedCharacter = previousLine.pop();
+    if (movedCharacter) {
+      lines[lines.length - 2] = previousLine.join("");
+      lines[lines.length - 1] = movedCharacter + lines[lines.length - 1];
+    }
+  }
   if (lines.length > 2) {
     lines.length = 2;
     lines[1] = `${Array.from(lines[1]).slice(0, 15).join("")}…`;
@@ -553,10 +561,7 @@ export function drawCafeRoom(
     { depth: 78, draw: () => drawTavernCorner(ctx) },
     { depth: 76, draw: () => drawAmp(ctx) },
     ...tables.map((table) => ({ depth: table.y, draw: () => drawTable(ctx, table, assets) })),
-    ...tables.flatMap((table) => [
-      { x: -8, y: 0 }, { x: 8, y: 0 }, { x: -7, y: 9 },
-      { x: 7, y: 9 }, { x: -7, y: -9 }, { x: 7, y: -9 }
-    ].map((offset) => ({
+    ...tables.flatMap((table) => TABLE_STOOL_OFFSETS.map((offset) => ({
       depth: table.y + offset.y,
       draw: () => drawStoolImage(
         ctx,

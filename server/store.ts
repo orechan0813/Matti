@@ -32,7 +32,7 @@ export let roomShutdown = false;
 export let alwaysOpen = process.env.ALWAYS_OPEN === "true";
 
 export const tables: TableRecord[] = [
-  { id: "table-1", name: "窓ぎわ", x: 27, y: 34, currentTopic: null, lastTopicAt: 0, messagesSinceTopic: 0, messages: [], poll: { question: "エフェクター派？マルチ派？", options: ["単体派", "マルチ派"], votes: new Map() } },
+  { id: "table-1", name: "窓ぎわ", x: 35, y: 38, currentTopic: null, lastTopicAt: 0, messagesSinceTopic: 0, messages: [], poll: { question: "エフェクター派？マルチ派？", options: ["単体派", "マルチ派"], votes: new Map() } },
   { id: "table-2", name: "レコード棚", x: 67, y: 35, currentTopic: null, lastTopicAt: 0, messagesSinceTopic: 0, messages: [], poll: { question: "次にコピーするなら？", options: ["新曲", "定番曲"], votes: new Map() } },
   { id: "table-3", name: "ステージ前", x: 47, y: 70, currentTopic: null, lastTopicAt: 0, messagesSinceTopic: 0, messages: [], poll: { question: "練習後のお楽しみは？", options: ["新曲探し", "機材トーク"], votes: new Map() } }
 ];
