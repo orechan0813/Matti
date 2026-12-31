@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import cors from "cors";
 import { Server } from "socket.io";
 import { makeConversationSummary, makePatrolSummary } from "./ai.ts";
-import { moveRoomPosition } from "../src/room-geometry.ts";
+import { getTableExitPosition, getTableSeatPosition, moveRoomPosition } from "../src/room-geometry.ts";
 import { adminRoomOverrideHandler } from "./admin-room-override.ts";
 import { joinHandler } from "./join-handler.ts";
 import { loginHandler } from "./login-handler.ts";
@@ -927,8 +927,21 @@ io.on("connection", (socket) => {
       if (!room.startsWith("table:")) continue;
       socket.leave(room);
       const tableId = room.slice("table:".length);
+      const table = tables.find((candidate) => candidate.id === tableId);
       const seats = activeSeats.get(tableId);
       if (seats?.delete(user.id)) {
+        const seatPosition = playerPositions.get(socket.id);
+        if (table && seatPosition) {
+          const exitPosition = getTableExitPosition(seatPosition, table, tables);
+          playerPositions.set(socket.id, exitPosition);
+          socket.broadcast.emit("player:moved", {
+            id: user.id,
+            ...exitPosition,
+            direction: Math.abs((exitPosition.x - seatPosition.x) * 1.1) > Math.abs(exitPosition.y - seatPosition.y)
+              ? exitPosition.x < seatPosition.x ? "left" : "right"
+              : exitPosition.y < seatPosition.y ? "up" : "down"
+          });
+        }
         io.to(room).emit("table:seats", { tableId, count: seats.size });
         socket.broadcast.emit("player:sit", { id: user.id, tableId: null });
       }
@@ -944,9 +957,19 @@ io.on("connection", (socket) => {
     if (!position || !isNearPoint(position, table)) return;
     if (sitting !== true) {
       const seats = activeSeats.get(tableId);
-      seats?.delete(user.id);
-      socket.to(`table:${tableId}`).emit("table:seats", { tableId, count: seats?.size || 0 });
-      socket.broadcast.emit("player:sit", { id: user.id, tableId: null });
+      if (seats?.delete(user.id)) {
+        const exitPosition = getTableExitPosition(position, table, tables);
+        playerPositions.set(socket.id, exitPosition);
+        socket.broadcast.emit("player:moved", {
+          id: user.id,
+          ...exitPosition,
+          direction: Math.abs((exitPosition.x - position.x) * 1.1) > Math.abs(exitPosition.y - position.y)
+            ? exitPosition.x < position.x ? "left" : "right"
+            : exitPosition.y < position.y ? "up" : "down"
+        });
+        socket.to(`table:${tableId}`).emit("table:seats", { tableId, count: seats.size });
+        socket.broadcast.emit("player:sit", { id: user.id, tableId: null });
+      }
       return;
     }
     if (!await canUseRoom(table)) return;
@@ -954,13 +977,13 @@ io.on("connection", (socket) => {
     if (seats.has(user.id) || seats.size < 6) {
       seats.add(user.id);
       activeSeats.set(tableId, seats);
-      const leftSide = position.x < table.x;
-      const seatPosition = { x: table.x + (leftSide ? -7 : 7), y: table.y + 9 };
+      const seatPosition = getTableSeatPosition(position, table);
       playerPositions.set(socket.id, seatPosition);
+      socket.emit("player:position", seatPosition);
       socket.broadcast.emit("player:moved", {
         id: user.id,
         ...seatPosition,
-        direction: leftSide ? "right" : "left"
+        direction: seatPosition.x < table.x ? "right" : "left"
       });
       socket.join(`table:${tableId}`);
       socket.to(`table:${tableId}`).emit("table:seats", { tableId, count: seats.size });

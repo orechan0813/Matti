@@ -209,7 +209,7 @@ function drawPlant(ctx: CanvasRenderingContext2D, x: number, y: number, scale: n
   ctx.fillRect(x + 7 * scale, y - 48 * scale, 9 * scale, 5 * scale);
 }
 
-function drawRecordCabinet(ctx: CanvasRenderingContext2D, assets: RoomAssets): void {
+function drawRecordCabinet(ctx: CanvasRenderingContext2D): void {
   const point = roomToCanvas({ x: 15, y: 19 }, 1000, 620);
   ctx.fillStyle = "rgba(43, 24, 21, .46)";
   ctx.fillRect(point.x - 48, point.y + 7, 100, 9);
@@ -247,8 +247,6 @@ function drawRecordCabinet(ctx: CanvasRenderingContext2D, assets: RoomAssets): v
   ctx.fillRect(point.x - 13, point.y - 16, 14, 10);
   ctx.fillStyle = "#d2ab78";
   ctx.fillRect(point.x - 9, point.y - 23, 2, 2);
-  drawStoolImage(ctx, assets.stool, { x: point.x - 31, y: point.y + 24 }, 42, 42);
-  drawStoolImage(ctx, assets.stool, { x: point.x + 30, y: point.y + 24 }, 42, 42);
 }
 
 function drawAmp(ctx: CanvasRenderingContext2D): void {
@@ -383,14 +381,6 @@ function drawStoolImage(ctx: CanvasRenderingContext2D, image: HTMLCanvasElement,
 
 function drawTable(ctx: CanvasRenderingContext2D, table: CafeTable, assets: RoomAssets): void {
   const center = roomToCanvas(table, 1000, 620);
-  drawRug(ctx, center.x, center.y);
-  for (const offset of [
-    { x: -8, y: 0 }, { x: 8, y: 0 }, { x: -7, y: 9 },
-    { x: 7, y: 9 }, { x: -7, y: -9 }, { x: 7, y: -9 }
-  ]) {
-    const stool = roomToCanvas({ x: table.x + offset.x, y: table.y + offset.y }, 1000, 620);
-    drawStoolImage(ctx, assets.stool, stool, 42, 42);
-  }
   ctx.drawImage(assets.table, center.x - 64, center.y - 64, 128, 128);
   const glow = ctx.createRadialGradient(center.x, center.y - 12, 1, center.x, center.y - 12, 42);
   glow.addColorStop(0, "rgba(255, 220, 136, .4)");
@@ -405,8 +395,17 @@ function drawTable(ctx: CanvasRenderingContext2D, table: CafeTable, assets: Room
   ctx.font = "bold 8px monospace";
   ctx.textAlign = "center";
   ctx.fillText("お題・2択", center.x, center.y - 9);
-  drawTopicBubble(ctx, center.x, center.y - 48, getTableTopicSummary(table));
   ctx.textAlign = "left";
+}
+
+function drawTableRug(ctx: CanvasRenderingContext2D, table: CafeTable): void {
+  const center = roomToCanvas(table, 1000, 620);
+  drawRug(ctx, center.x, center.y);
+}
+
+function drawTableTopicBubble(ctx: CanvasRenderingContext2D, table: CafeTable): void {
+  const center = roomToCanvas(table, 1000, 620);
+  drawTopicBubble(ctx, center.x, center.y - 48, getTableTopicSummary(table));
 }
 
 function drawAvatar(
@@ -417,10 +416,7 @@ function drawAvatar(
   animationFrame: number
 ): void {
   const sittingTable = avatar.sittingTableId ? tables.find((table) => table.id === avatar.sittingTableId) : undefined;
-  const logical = sittingTable
-    ? { x: sittingTable.x + (avatar.x < sittingTable.x ? -8 : 8), y: sittingTable.y + 8 }
-    : avatar;
-  const point = roomToCanvas(logical, 1000, 620);
+  const point = roomToCanvas(avatar, 1000, 620);
   ctx.fillStyle = "rgba(42, 22, 20, .38)";
   ctx.beginPath();
   ctx.ellipse(point.x, point.y - 3, 14, 5, 0, 0, Math.PI * 2);
@@ -453,11 +449,6 @@ function drawAvatar(
       height
     );
     ctx.restore();
-    ctx.fillStyle = "#fff0cf";
-    ctx.font = "bold 10px monospace";
-    ctx.textAlign = "center";
-    ctx.fillText(avatar.nickname, point.x, point.y - height - 3);
-    ctx.textAlign = "left";
     return;
   }
 
@@ -489,10 +480,33 @@ function drawAvatar(
     drawSprite(point.x - destinationWidth / 2);
   }
 
+}
+
+function drawAvatarName(ctx: CanvasRenderingContext2D, avatar: RoomAvatar): void {
+  const point = roomToCanvas(avatar, 1000, 620);
   ctx.fillStyle = "#fff0cf";
   ctx.font = "bold 10px monospace";
   ctx.textAlign = "center";
-  ctx.fillText(avatar.nickname, point.x, point.y - destinationHeight - 3);
+  ctx.fillText(avatar.nickname, point.x, point.y - 67);
+  ctx.textAlign = "left";
+}
+
+function drawFloorWatermark(ctx: CanvasRenderingContext2D, user: User): void {
+  ctx.save();
+  ctx.globalAlpha = .12;
+  ctx.fillStyle = "#34281f";
+  ctx.font = "bold 11px monospace";
+  ctx.textAlign = "center";
+  for (let y = 288; y < 610; y += 132) {
+    for (let x = 190; x < 900; x += 360) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(-.08);
+      ctx.fillText(`${user.schoolName} · ${user.id}`, 0, 0);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
   ctx.textAlign = "left";
 }
 
@@ -511,12 +525,10 @@ export function drawCafeRoom(
 ): void {
   ctx.imageSmoothingEnabled = false;
   drawRoomShell(ctx, assets.floor);
+  drawFloorWatermark(ctx, user);
   const currentTopic = tables.find((table) => table.currentTopic)?.currentTopic || tables[0]?.poll.question || "音をならそう!";
   drawWallDecor(ctx, currentTopic, boards[0]);
-  drawRecordCabinet(ctx, assets);
-  drawPlant(ctx, 854, 224, .78);
-  drawTavernCorner(ctx);
-  drawAmp(ctx);
+  tables.forEach((table) => drawTableRug(ctx, table));
 
   const avatars: RoomAvatar[] = [
     ...players,
@@ -530,32 +542,38 @@ export function drawCafeRoom(
       isMoving: moving
     }
   ];
+  const cabinetPoint = roomToCanvas({ x: 15, y: 19 }, 1000, 620);
   const depthLayers = [
+    { depth: 19 + 11 / 4.16, draw: () => drawRecordCabinet(ctx) },
+    ...[-31, 30].map((xOffset) => ({
+      depth: 19 + 24 / 4.16,
+      draw: () => drawStoolImage(ctx, assets.stool, { x: cabinetPoint.x + xOffset, y: cabinetPoint.y + 24 }, 42, 42)
+    })),
+    { depth: 5, draw: () => drawPlant(ctx, 854, 224, .78) },
+    { depth: 78, draw: () => drawTavernCorner(ctx) },
+    { depth: 76, draw: () => drawAmp(ctx) },
     ...tables.map((table) => ({ depth: table.y, draw: () => drawTable(ctx, table, assets) })),
+    ...tables.flatMap((table) => [
+      { x: -8, y: 0 }, { x: 8, y: 0 }, { x: -7, y: 9 },
+      { x: 7, y: 9 }, { x: -7, y: -9 }, { x: 7, y: -9 }
+    ].map((offset) => ({
+      depth: table.y + offset.y,
+      draw: () => drawStoolImage(
+        ctx,
+        assets.stool,
+        roomToCanvas({ x: table.x + offset.x, y: table.y + offset.y }, 1000, 620),
+        42,
+        42
+      )
+    }))),
     ...avatars.map((avatar) => ({
-      depth: avatar.sittingTableId
-        ? (tables.find((table) => table.id === avatar.sittingTableId)?.y ?? avatar.y) + 8
-        : avatar.y,
+      depth: avatar.y,
       draw: () => drawAvatar(ctx, avatar, tables, assets, animationFrame)
     }))
   ].sort((a, b) => a.depth - b.depth);
   depthLayers.forEach((layer) => layer.draw());
-
-  ctx.save();
-  ctx.globalAlpha = .12;
-  ctx.fillStyle = "#34281f";
-  ctx.font = "bold 11px monospace";
-  ctx.textAlign = "center";
-  for (let y = 288; y < 610; y += 132) {
-    for (let x = 190; x < 900; x += 360) {
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(-.08);
-      ctx.fillText(`${user.schoolName} · ${user.id}`, 0, 0);
-      ctx.restore();
-    }
-  }
-  ctx.restore();
+  tables.forEach((table) => drawTableTopicBubble(ctx, table));
+  avatars.forEach((avatar) => drawAvatarName(ctx, avatar));
   ctx.textAlign = "left";
 }
 

@@ -2,7 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { io, type Socket } from "socket.io-client";
 import type { BoardPost, CafeTable, ChatMessage, PlayerAvatar, Report, RoomState, User } from "./types";
 import { getAvatarIdForProfile, type AvatarDirection, type AvatarGender } from "./avatar";
-import { canvasToRoom, isNearTableSeat, moveRoomPosition } from "./room-geometry";
+import {
+  canvasToRoom,
+  getTableExitPosition,
+  getTableSeatPosition,
+  isNearTableSeat,
+  moveRoomPosition
+} from "./room-geometry";
 import { drawCafeRoom, isBoardHit } from "./room-art";
 import { loadRoomAssets, type RoomAssets } from "./room-assets";
 import { getTableTopicSummary } from "./room-topic";
@@ -1292,6 +1298,8 @@ function MattiApp() {
         event.preventDefault(); keys.current.add(key);
         setWalkTarget(null);
         if (selectedId || sittingTableId) {
+          const sittingTable = room?.tables.find((table) => table.id === sittingTableId);
+          if (sittingTable) setPosition(getTableExitPosition(position, sittingTable, room?.tables));
           setSelectedId(null);
           setSittingTableId(null);
           socket.current?.emit("table:leave");
@@ -1302,7 +1310,7 @@ function MattiApp() {
     window.addEventListener("keydown", keyDown);
     window.addEventListener("keyup", keyUp);
     return () => { window.removeEventListener("keydown", keyDown); window.removeEventListener("keyup", keyUp); };
-  }, [screen, selectedId, sittingTableId, socket]);
+  }, [screen, selectedId, sittingTableId, position, room, socket]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1371,6 +1379,8 @@ function MattiApp() {
     const dy = (event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
     setJoystick({ x: Math.max(-1, Math.min(1, dx)), y: Math.max(-1, Math.min(1, dy)) });
     setWalkTarget(null);
+    const sittingTable = room?.tables.find((table) => table.id === sittingTableId);
+    if (sittingTable) setPosition(getTableExitPosition(position, sittingTable, room?.tables));
     setSelectedId(null);
     setSittingTableId(null);
     socket.current?.emit("table:leave");
@@ -1378,13 +1388,14 @@ function MattiApp() {
 
   function sitAtTable(table: CafeTable) {
     if (!room?.open || !isNearTableSeat(position, table)) return;
-    const leftSide = position.x < table.x;
-    setPosition({ x: table.x + (leftSide ? -7 : 7), y: table.y + 9 });
+    setPosition(getTableSeatPosition(position, table));
     setSelectedId(table.id);
     setSittingTableId(table.id);
   }
 
   function leaveTable() {
+    const table = room?.tables.find((candidate) => candidate.id === sittingTableId);
+    if (table) setPosition(getTableExitPosition(position, table, room?.tables));
     setSelectedId(null);
     setSittingTableId(null);
     socket.current?.emit("table:leave");

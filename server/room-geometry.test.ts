@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canOccupyRoomPosition, canvasToRoom, isNearTableSeat, moveRoomPosition, roomToCanvas } from "../src/room-geometry.ts";
+import {
+  canOccupyRoomPosition,
+  canvasToRoom,
+  getTableExitPosition,
+  getTableSeatPosition,
+  isNearTableSeat,
+  moveRoomPosition,
+  roomToCanvas
+} from "../src/room-geometry.ts";
 
 test("room movement cannot pass through tables, fixed furniture, or wall bounds", () => {
   assert.equal(canOccupyRoomPosition({ x: 27, y: 34 }), false);
@@ -45,4 +53,22 @@ test("diagonal movement slides along a table edge and can leave an occupied stoo
 
   const leftSeat = { x: 19, y: 43 };
   assert.ok(moveRoomPosition(leftSeat, { x: -2, y: 0 }).x < leftSeat.x);
+});
+
+test("standing up moves away from each stool to a collision-free point", () => {
+  const table = { x: 27, y: 34 };
+  for (const seat of [
+    { x: 19, y: 34 }, { x: 35, y: 34 }, { x: 20, y: 43 },
+    { x: 34, y: 43 }, { x: 20, y: 25 }, { x: 34, y: 25 }
+  ]) {
+    const chosenSeat = getTableSeatPosition(seat, table);
+    const exit = getTableExitPosition(chosenSeat, table);
+    assert.deepEqual(chosenSeat, seat);
+    assert.equal(canOccupyRoomPosition(exit), true);
+    assert.ok(Math.hypot((exit.x - seat.x) * 1.1, exit.y - seat.y) > 2.5);
+    if (seat.y < table.y) assert.ok(exit.y < seat.y);
+    if (seat.y > table.y) assert.ok(exit.y > seat.y);
+    if (seat.y === table.y && seat.x < table.x) assert.ok(exit.x < seat.x);
+    if (seat.y === table.y && seat.x > table.x) assert.ok(exit.x > seat.x);
+  }
 });

@@ -65,6 +65,47 @@ export function isNearTableSeat(point: RoomPoint, table: RoomPoint): boolean {
   return Math.hypot((point.x - table.x) * 1.1, point.y - table.y) < 16;
 }
 
+export function getTableSeatPosition(point: RoomPoint, table: RoomPoint): RoomPoint {
+  return STOOL_OFFSETS
+    .map((offset) => ({ x: table.x + offset.x, y: table.y + offset.y }))
+    .reduce((nearest, seat) =>
+      Math.hypot((seat.x - point.x) * 1.1, seat.y - point.y)
+        < Math.hypot((nearest.x - point.x) * 1.1, nearest.y - point.y)
+        ? seat
+        : nearest
+    );
+}
+
+export function getTableExitPosition(
+  seat: RoomPoint,
+  table: RoomPoint,
+  roomTables: RoomPoint[] = DEFAULT_ROOM_TABLES
+): RoomPoint {
+  const dx = seat.x - table.x;
+  const dy = seat.y - table.y;
+  const outwardAxis = dy === 0 ? "x" : "y";
+  const outwardSign = Math.sign(dy || dx);
+  if (!outwardSign) throw new Error("Cannot determine an exit direction from the table center.");
+
+  let nearestExit: RoomPoint | null = null;
+  let nearestDistance = Infinity;
+  for (let offsetX = -12; offsetX <= 12; offsetX += .5) {
+    for (let offsetY = -12; offsetY <= 12; offsetY += .5) {
+      const outwardOffset = outwardAxis === "x" ? offsetX : offsetY;
+      if (outwardOffset * outwardSign <= 0) continue;
+      const distance = Math.hypot(offsetX * 1.1, offsetY);
+      if (distance >= nearestDistance) continue;
+      const candidate = { x: seat.x + offsetX, y: seat.y + offsetY };
+      if (canOccupyRoomPosition(candidate, roomTables)) {
+        nearestExit = candidate;
+        nearestDistance = distance;
+      }
+    }
+  }
+  if (nearestExit) return nearestExit;
+  throw new Error(`Could not find a clear exit from table at (${table.x}, ${table.y}).`);
+}
+
 function mayEscapeCurrentShape(point: RoomPoint, candidate: RoomPoint, roomTables: RoomPoint[]): boolean {
   const blockers = collidingShapes(point, roomTables);
   const nextBlockers = collidingShapes(candidate, roomTables);
