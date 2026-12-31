@@ -1,3 +1,5 @@
+import type { AvatarDirection, AvatarId } from "./avatar";
+
 export type Role = "member" | "moderator" | "admin";
 
 export interface User {
@@ -8,6 +10,7 @@ export interface User {
   tagline: string;
   part: string;
   avatarColor: string;
+  avatarId: AvatarId;
   fiscalYear: number;
   role: Role;
 }
@@ -25,8 +28,11 @@ export interface PlayerAvatar {
   nickname: string;
   part: string;
   avatarColor: string;
+  avatarId: AvatarId;
   x: number;
   y: number;
+  direction: AvatarDirection;
+  movingUntil: number;
   sittingTableId?: string | null;
 }
 

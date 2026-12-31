@@ -8,6 +8,8 @@ CREATE TABLE users (
   tagline VARCHAR(120) NOT NULL DEFAULT '',
   part VARCHAR(16) NOT NULL,
   avatar_color CHAR(7) NOT NULL,
+  avatar_sprite TEXT NOT NULL DEFAULT 'boy_plain'
+    CHECK (avatar_sprite IN ('boy_guitar', 'girl_guitar', 'boy_plain', 'girl_plain')),
   fiscal_year SMALLINT NOT NULL,
   role matti_role NOT NULL DEFAULT 'member',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),

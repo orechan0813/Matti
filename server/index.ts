@@ -9,6 +9,7 @@ import { makePatrolSummary, makeTopic } from "./ai.ts";
 import { moveRoomPosition } from "../src/room-geometry.ts";
 import { adminRoomOverrideHandler } from "./admin-room-override.ts";
 import { joinHandler } from "./join-handler.ts";
+import { loginHandler } from "./login-handler.ts";
 import { createRoomOverrideCache, isRoomOpenFor, isWithinRoomHours } from "./room-hours.ts";
 import {
   activeBoards,
@@ -348,6 +349,13 @@ app.post("/api/join", (req, res) => joinHandler(req, res, {
   isProfileSafe: isMessageSafe,
   recordFilterDetection,
   onJoined: (user) => {
+    users.set(user.id, user);
+    broadcastState();
+  }
+}));
+
+app.post("/api/login", (req, res) => loginHandler(req, res, {
+  onLoggedIn: (user) => {
     users.set(user.id, user);
     broadcastState();
   }
@@ -880,7 +888,10 @@ io.on("connection", (socket) => {
     nickname: member.nickname,
     part: member.part,
     avatarColor: member.avatarColor,
+    avatarId: member.avatarId,
     ...(playerPositions.get(socketId) || { x: 48, y: 59 }),
+    direction: "down" as const,
+    movingUntil: 0,
     sittingTableId: [...activeSeats].find(([, seated]) => seated.has(member.id))?.[0] || null,
   });
   socket.emit("players:state", [...socketUsers].map(([socketId, member]) => toAvatar(socketId, member)));
@@ -905,7 +916,10 @@ io.on("connection", (socket) => {
     if (position.x === previous.x && position.y === previous.y) return;
     playerPositions.set(socket.id, position);
     socket.emit("player:position", position);
-    socket.broadcast.emit("player:moved", { id: user.id, ...position });
+    const facing = Math.abs(direction.x) > Math.abs(direction.y)
+      ? direction.x < 0 ? "left" : "right"
+      : direction.y < 0 ? "up" : "down";
+    socket.broadcast.emit("player:moved", { id: user.id, ...position, direction: facing });
     for (const room of socket.rooms) {
       if (!room.startsWith("table:")) continue;
       const table = tables.find((candidate) => `table:${candidate.id}` === room);

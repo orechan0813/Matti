@@ -130,6 +130,13 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .color-row > span { margin-right: auto; }
 .join-card .color-dot { width: 34px; height: 34px; border: 3px solid #392e2a; border-radius: 0; box-shadow: 2px 2px 0 #120f11; }
 .join-card .color-dot.chosen { outline: 2px solid #ffe6ad; outline-offset: 2px; }
+.avatar-setting-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; }
+.avatar-setting-row > label { display: grid; gap: 6px; color: #c9cbbb; font-size: 12px; }
+.avatar-setting-row select { width: 100%; min-height: 44px; padding: 10px 12px; color: #fff1d2; background: #17191f; border: 2px solid #78654e; }
+.avatar-auto-preview { display: grid; justify-items: center; gap: 3px; max-width: 150px; color: #d1c3a3; text-align: center; }
+.avatar-sheet-preview { width: 58px; height: 58px; border: 2px solid #c2945a; background-color: #fff; background-repeat: no-repeat; background-size: 300% 200%; background-position: left top; image-rendering: pixelated; }
+.avatar-auto-preview small, .avatar-privacy-note { color: #b6a58b; font-size: 9px; line-height: 1.5; }
+.avatar-privacy-note { margin-top: -7px; }
 .primary-button, .danger-button, .toggle-button {
   border: 0; border-radius: 2px; background: #b3c58a; color: #25342a; font-weight: 700; padding: 10px 15px;
 }
@@ -139,6 +146,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .join-button:active { transform: translateY(4px); box-shadow: 0 1px 0 #855235, 0 4px 0 #201719; }
 .join-button:disabled { opacity: 1; color: #57432e; background: #c09d5d; }
 .full-width { width: 100%; padding: 13px; margin-top: 5px; }
+.auth-switch { justify-self: center; padding: 7px 10px; font-size: 12px; }
 .error { padding: 9px 11px; color: #ffe0d4; background: #623a34; border: 2px solid #bd7358; font-size: 12px; }
 .door-spinner { display: inline-block; width: 13px; height: 13px; margin-right: 9px; vertical-align: -1px; border: 3px solid #775638; border-right-color: transparent; animation: spinner-turn .7s steps(4, end) infinite; }
 .school-application { margin-top: 19px; text-align: center; }
@@ -414,6 +422,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   .school-registration-dialog { max-height: 94vh; }
   .application-window { padding: 19px 16px 16px; }
   .application-form-grid { grid-template-columns: 1fr; }
+  .avatar-setting-row { grid-template-columns: 1fr auto; }
   .advisor-toolbar { align-items: flex-start; }
   .advisor-form-grid { grid-template-columns: 1fr; }
   .safety-event > div { display: grid; }
@@ -445,6 +454,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 }
 .room-caption h1 { color: #ffe2a0; }
 .mobile-action-dock, .orientation-overlay { display: none; }
+.map-asset-status { position: absolute; z-index: 3; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; padding: 10px 14px; color: #ffe4ac; background: rgba(43, 29, 24, .9); border: 1px solid #a87448; font-size: 12px; pointer-events: none; }
 
 @media (max-width: 900px) and (orientation: portrait) {
   .orientation-overlay {

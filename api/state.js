@@ -20,6 +20,19 @@ function activeBoards() {
 
 // server/supabase.ts
 import { createClient } from "@supabase/supabase-js";
+
+// src/avatar.ts
+var avatarIds = [
+  "boy_guitar",
+  "girl_guitar",
+  "boy_plain",
+  "girl_plain"
+];
+function isAvatarId(value) {
+  return typeof value === "string" && avatarIds.some((avatarId) => avatarId === value);
+}
+
+// server/supabase.ts
 var adminClient;
 function getSupabaseAdmin() {
   if (adminClient) return adminClient;
@@ -44,6 +57,7 @@ function toUser(profile) {
     tagline: profile.bio || "",
     part: profile.part,
     avatarColor,
+    avatarId: isAvatarId(profile.avatar_sprite) ? profile.avatar_sprite : profile.part === "Gt" || profile.part === "Ba" ? "boy_guitar" : "boy_plain",
     fiscalYear: profile.fiscal_year,
     role
   };
@@ -60,7 +74,7 @@ async function validateSupabaseSession(tokenHash) {
   return row ? toUser(row) : null;
 }
 async function getSupabaseProfiles() {
-  const { data, error } = await getSupabaseAdmin().from("matti_profiles").select("user_id,nickname,avatar,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id");
+  const { data, error } = await getSupabaseAdmin().from("matti_profiles").select("user_id,nickname,avatar,avatar_sprite,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id");
   throwIfError(error, "profile list");
   return (data || []).map((profile) => toUser(profile));
 }

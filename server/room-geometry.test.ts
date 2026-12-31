@@ -20,3 +20,7 @@ test("floor projection round-trips table and avatar logical positions", () => {
     assert.ok(Math.abs(restored.y - point.y) < 0.01);
   }
 });
+
+test("vertical movement keeps the projected x coordinate unchanged", () => {
+  assert.equal(roomToCanvas({ x: 48, y: 20 }, 1000, 620).x, roomToCanvas({ x: 48, y: 80 }, 1000, 620).x);
+});

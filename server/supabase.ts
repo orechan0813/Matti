@@ -1,11 +1,13 @@
 import { createHash, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { isAvatarId, type AvatarId } from "../src/avatar.ts";
 import type { Report, Role, User } from "../src/types.ts";
 
 interface ProfileRow {
   user_id: string;
   nickname: string;
   avatar: string | null;
+  avatar_sprite: string | null;
   school_name: string;
   part: string;
   favorite_band: string | null;
@@ -155,6 +157,9 @@ function toUser(profile: ProfileRow): User {
     tagline: profile.bio || "",
     part: profile.part,
     avatarColor,
+    avatarId: isAvatarId(profile.avatar_sprite)
+      ? profile.avatar_sprite
+      : profile.part === "Gt" || profile.part === "Ba" ? "boy_guitar" : "boy_plain",
     fiscalYear: profile.fiscal_year,
     role
   };
@@ -184,12 +189,55 @@ export async function getSchoolPassphraseHash(registrationId: string): Promise<s
   return data?.passphrase_hash || null;
 }
 
+export async function loginWithPassphrase(input: {
+  schoolName: string;
+  nickname: string;
+  passphrase: string;
+  tokenHash: string;
+}): Promise<{ user: User; expiresAt: string } | null> {
+  const supabase = getSupabaseAdmin();
+  const { data: profiles, error: profileError } = await supabase
+    .from("matti_profiles")
+    .select("user_id,nickname,avatar,avatar_sprite,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id")
+    .eq("school_name", input.schoolName)
+    .eq("nickname", input.nickname)
+    .limit(2);
+  throwIfError(profileError, "login profile lookup");
+  if (!profiles || profiles.length !== 1) return null;
+
+  const profile = profiles[0] as ProfileRow;
+  if (!profile.invite_code_id) return null;
+  const { data: invitation, error: invitationError } = await supabase
+    .from("matti_invite_codes")
+    .select("passphrase_hash,school_registration_id")
+    .eq("id", profile.invite_code_id)
+    .maybeSingle();
+  throwIfError(invitationError, "login invitation lookup");
+  if (!invitation) return null;
+
+  const passphraseHash = invitation.school_registration_id
+    ? await getSchoolPassphraseHash(invitation.school_registration_id)
+    : invitation.passphrase_hash;
+  if (!passphraseHash || !verifyPassphrase(input.passphrase, passphraseHash)) return null;
+
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const { error: sessionError } = await supabase.from("matti_sessions").insert({
+    token_hash: input.tokenHash,
+    user_id: profile.user_id,
+    invite_code_id: profile.invite_code_id,
+    expires_at: expiresAt
+  });
+  throwIfError(sessionError, "login session creation");
+  return { user: toUser(profile), expiresAt };
+}
+
 export async function joinWithInvitation(input: {
   codeHash: string;
   passphraseHash: string;
   tokenHash: string;
   nickname: string;
   avatar: string;
+  avatarId: AvatarId;
   part: string;
   favoriteBand: string;
   bio: string;
@@ -212,6 +260,7 @@ export async function joinWithInvitation(input: {
       p_token_hash: input.tokenHash,
       p_nickname: input.nickname,
       p_avatar: input.avatar,
+      p_avatar_sprite: input.avatarId,
       p_part: input.part,
       p_favorite_band: input.favoriteBand,
       p_bio: input.bio
@@ -333,7 +382,7 @@ export async function revokeSupabaseSession(tokenHash: string): Promise<void> {
 export async function getSupabaseProfile(userId: string): Promise<User | null> {
   const { data, error } = await getSupabaseAdmin()
     .from("matti_profiles")
-    .select("user_id,nickname,avatar,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id")
+    .select("user_id,nickname,avatar,avatar_sprite,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id")
     .eq("user_id", userId)
     .maybeSingle();
   throwIfError(error, "profile lookup");
@@ -343,7 +392,7 @@ export async function getSupabaseProfile(userId: string): Promise<User | null> {
 export async function getSupabaseProfiles(): Promise<User[]> {
   const { data, error } = await getSupabaseAdmin()
     .from("matti_profiles")
-    .select("user_id,nickname,avatar,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id");
+    .select("user_id,nickname,avatar,avatar_sprite,school_name,part,favorite_band,bio,role,fiscal_year,muted_until,invite_code_id");
   throwIfError(error, "profile list");
   return (data || []).map((profile) => toUser(profile as ProfileRow));
 }

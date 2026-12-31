@@ -25,12 +25,27 @@ ALTER TABLE public.matti_invite_codes
 
 ALTER TABLE public.matti_profiles
   ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member',
+  ADD COLUMN IF NOT EXISTS avatar_sprite TEXT NOT NULL DEFAULT 'boy_plain',
   ADD COLUMN IF NOT EXISTS fiscal_year INTEGER NOT NULL
     DEFAULT (EXTRACT(YEAR FROM timezone('Asia/Tokyo', now()))
       - CASE WHEN EXTRACT(MONTH FROM timezone('Asia/Tokyo', now())) < 4 THEN 1 ELSE 0 END),
   ADD COLUMN IF NOT EXISTS muted_until TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS invite_code_id UUID
     REFERENCES public.matti_invite_codes(id) ON DELETE SET NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.matti_profiles'::regclass
+      AND conname = 'matti_profiles_avatar_sprite_check'
+  ) THEN
+    ALTER TABLE public.matti_profiles
+      ADD CONSTRAINT matti_profiles_avatar_sprite_check
+      CHECK (avatar_sprite IN ('boy_guitar', 'girl_guitar', 'boy_plain', 'girl_plain'));
+  END IF;
+END;
+$$;
 
 UPDATE public.matti_profiles
 SET role = 'sub_mod'
@@ -598,6 +613,9 @@ DROP FUNCTION IF EXISTS public.matti_join_with_invite(
 DROP FUNCTION IF EXISTS public.matti_join_with_invite(
   TEXT, TEXT, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
 );
+DROP FUNCTION IF EXISTS public.matti_join_with_invite(
+  TEXT, TEXT, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
+);
 
 CREATE FUNCTION public.matti_join_with_invite(
   p_code_hash TEXT,
@@ -606,6 +624,7 @@ CREATE FUNCTION public.matti_join_with_invite(
   p_token_hash TEXT,
   p_nickname TEXT,
   p_avatar TEXT,
+  p_avatar_sprite TEXT,
   p_part TEXT,
   p_favorite_band TEXT,
   p_bio TEXT
@@ -622,6 +641,7 @@ RETURNS TABLE (
   fiscal_year INTEGER,
   muted_until TIMESTAMPTZ,
   invite_code_id UUID,
+  avatar_sprite TEXT,
   expires_at TIMESTAMPTZ
 )
 LANGUAGE plpgsql
@@ -668,6 +688,10 @@ BEGIN
     OR expected_passphrase_hash <> p_passphrase_hash THEN
     RETURN;
   END IF;
+  IF p_avatar_sprite IS NULL
+    OR p_avatar_sprite NOT IN ('boy_guitar', 'girl_guitar', 'boy_plain', 'girl_plain') THEN
+    RETURN;
+  END IF;
 
   UPDATE public.matti_invite_codes AS invite
   SET used_count = invite.used_count + 1
@@ -693,10 +717,10 @@ BEGIN
   );
 
   INSERT INTO public.matti_profiles (
-    user_id, nickname, avatar, school_name, part, favorite_band, bio,
+    user_id, nickname, avatar, avatar_sprite, school_name, part, favorite_band, bio,
     auth_provider, updated_at, role, fiscal_year, muted_until, invite_code_id
   ) VALUES (
-    p_user_id::TEXT, p_nickname, p_avatar, invitation.school_name, p_part,
+    p_user_id::TEXT, p_nickname, p_avatar, p_avatar_sprite, invitation.school_name, p_part,
     p_favorite_band, p_bio, 'invite', statement_timestamp(),
     invitation.role, current_fiscal_year, NULL, invitation.id
   );
@@ -709,13 +733,15 @@ BEGIN
          profile.school_name::TEXT, profile.part::TEXT,
          profile.favorite_band::TEXT, profile.bio::TEXT, profile.role::TEXT,
          profile.fiscal_year, profile.muted_until, profile.invite_code_id,
+         profile.avatar_sprite::TEXT,
          session_expiry
   FROM public.matti_profiles AS profile
   WHERE profile.user_id = p_user_id::TEXT;
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.matti_validate_session(p_token_hash TEXT)
+DROP FUNCTION IF EXISTS public.matti_validate_session(TEXT);
+CREATE FUNCTION public.matti_validate_session(p_token_hash TEXT)
 RETURNS TABLE (
   user_id UUID,
   nickname TEXT,
@@ -728,6 +754,7 @@ RETURNS TABLE (
   fiscal_year INTEGER,
   muted_until TIMESTAMPTZ,
   invite_code_id UUID,
+  avatar_sprite TEXT,
   expires_at TIMESTAMPTZ
 )
 LANGUAGE sql
@@ -739,6 +766,7 @@ AS $$
          profile.school_name::TEXT, profile.part::TEXT,
          profile.favorite_band::TEXT, profile.bio::TEXT, profile.role::TEXT,
          profile.fiscal_year, profile.muted_until, profile.invite_code_id,
+         profile.avatar_sprite::TEXT,
          session_row.expires_at
   FROM public.matti_sessions AS session_row
   JOIN public.matti_profiles AS profile ON profile.user_id = session_row.user_id
@@ -819,7 +847,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.matti_join_with_invite(
-  TEXT, TEXT, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
+  TEXT, TEXT, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
 ) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.matti_validate_session(TEXT)
   FROM PUBLIC, anon, authenticated;
@@ -836,7 +864,7 @@ REVOKE ALL ON FUNCTION public.matti_manage_school(
   UUID, TEXT, TEXT, TEXT, TEXT, TEXT, INTEGER, TIMESTAMPTZ
 ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.matti_join_with_invite(
-  TEXT, TEXT, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
+  TEXT, TEXT, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
 ) TO service_role;
 GRANT EXECUTE ON FUNCTION public.matti_validate_session(TEXT)
   TO service_role;

@@ -45,6 +45,7 @@ const validBody = {
   nickname: "MattiUser",
   part: "Gt",
   avatarColor: "#123abc",
+  avatarId: "boy_guitar",
   bandName: "Test Band",
   tagline: "Hello"
 };
@@ -57,6 +58,7 @@ const joinedUser = {
   tagline: validBody.tagline,
   part: validBody.part,
   avatarColor: validBody.avatarColor,
+  avatarId: "boy_guitar" as const,
   fiscalYear: 2026,
   role: "member" as const
 };
@@ -101,6 +103,13 @@ test("join handler validates an invite and returns a user session", async () => 
   });
   assert.equal(input?.codeHash, "hashed-code");
   assert.equal(input?.tokenHash, "hashed-token");
+  assert.equal(input?.avatarId, "boy_guitar");
+});
+
+test("join handler rejects unknown avatar IDs", async () => {
+  const response = new MockResponse();
+  await joinHandler({ method: "POST", body: { ...validBody, avatarId: "unknown" } }, response);
+  assert.equal(response.statusCode, 400);
 });
 
 test("join handler rejects closed rooms and malformed payloads", async () => {

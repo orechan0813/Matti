@@ -59,21 +59,18 @@ export function moveRoomPosition(
 }
 
 export function roomToCanvas(point: RoomPoint, width: number, height: number): RoomPoint {
-  const depth = point.y / 100;
-  const xScale = 6.8 + depth * 2.6;
   return {
-    x: width / 2 + (point.x - 50) * xScale * width / 1000,
-    y: (198 + depth * 394) * height / 620
+    x: width / 2 + (point.x - 50) * .9 * width / 100,
+    y: (204 + point.y * 4.16) * height / 620
   };
 }
 
 export function canvasToRoom(point: RoomPoint, width: number, height: number): RoomPoint {
   const canvasX = point.x * 1000 / width;
   const canvasY = point.y * 620 / height;
-  const y = Math.max(0, Math.min(100, (canvasY - 198) / 3.94));
-  const xScale = 6.8 + (y / 100) * 2.6;
+  const y = Math.max(0, Math.min(100, (canvasY - 204) / 4.16));
   return {
-    x: Math.max(0, Math.min(100, 50 + (canvasX - 500) / xScale)),
+    x: Math.max(0, Math.min(100, 50 + (canvasX - 500) / 9)),
     y
   };
 }

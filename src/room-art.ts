@@ -1,20 +1,12 @@
 import type { BoardPost, CafeTable, PlayerAvatar, User } from "./types";
 import { roomToCanvas, type RoomPoint } from "./room-geometry";
+import type { RoomAssets } from "./room-assets";
 
-interface RoomAvatar extends Pick<PlayerAvatar, "nickname" | "avatarColor" | "x" | "y"> {
-  sittingTableId?: string | null;
+interface RoomAvatar extends Pick<PlayerAvatar, "nickname" | "avatarId" | "x" | "y" | "direction" | "movingUntil" | "sittingTableId"> {
+  isMoving?: boolean;
 }
 
 const BOARD_HIT_AREA = { left: 704, top: 45, right: 954, bottom: 177 };
-
-function polygon(ctx: CanvasRenderingContext2D, points: RoomPoint[], fill: string): void {
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (const point of points.slice(1)) ctx.lineTo(point.x, point.y);
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
-}
 
 function drawLamp(ctx: CanvasRenderingContext2D, x: number, y: number): void {
   const glow = ctx.createRadialGradient(x, y + 12, 4, x, y + 12, 94);
@@ -63,7 +55,7 @@ function drawGuildDoors(ctx: CanvasRenderingContext2D): void {
   ctx.textAlign = "left";
 }
 
-function drawRoomShell(ctx: CanvasRenderingContext2D): void {
+function drawRoomShell(ctx: CanvasRenderingContext2D, floorTile: HTMLCanvasElement): void {
   ctx.fillStyle = "#422b25";
   ctx.fillRect(0, 0, 1000, 620);
 
@@ -88,31 +80,23 @@ function drawRoomShell(ctx: CanvasRenderingContext2D): void {
   ctx.fillStyle = "rgba(245, 204, 139, .2)";
   ctx.fillRect(0, 194, 1000, 2);
 
-  polygon(ctx, [
-    { x: 83, y: 198 }, { x: 917, y: 198 }, { x: 1000, y: 620 }, { x: 0, y: 620 }
-  ], "#593b2e");
-
-  for (let row = 0; row < 12; row++) {
-    const y = 206 + row * 35;
-    const depth = (y - 198) / 422;
-    const halfWidth = 417 + depth * 83;
-    const left = 500 - halfWidth;
-    const right = 500 + halfWidth;
-    const plankHeight = 18 + depth * 10;
-    for (let x = left, column = 0; x < right; x += 112 + depth * 20, column++) {
-      ctx.fillStyle = (row + column) % 2 === 0 ? "#9b6845" : "#87583d";
-      ctx.fillRect(x + 1, y + 2, 108 + depth * 17, plankHeight);
-      ctx.fillStyle = "rgba(240, 190, 122, .16)";
-      ctx.fillRect(x + 6, y + 4, 43 + depth * 5, 2);
-      ctx.fillStyle = "rgba(49, 29, 26, .38)";
-      ctx.fillRect(x, y + plankHeight, 110 + depth * 18, 3);
-      ctx.fillRect(x + 108 + depth * 17, y, 3, plankHeight);
-      ctx.fillStyle = "rgba(56, 35, 29, .45)";
-      ctx.fillRect(x + 20 + (column % 3) * 13, y + 10, 17, 2);
-    }
-  }
-  ctx.fillStyle = "rgba(255, 207, 123, .11)";
-  polygon(ctx, [{ x: 372, y: 206 }, { x: 650, y: 206 }, { x: 930, y: 620 }, { x: 80, y: 620 }], "rgba(255, 207, 123, .045)");
+  const floorShadow = ctx.createLinearGradient(0, 206, 0, 230);
+  floorShadow.addColorStop(0, "rgba(29, 18, 16, .82)");
+  floorShadow.addColorStop(1, "rgba(29, 18, 16, 0)");
+  ctx.fillStyle = "#39251e";
+  ctx.fillRect(50, 194, 900, 12);
+  ctx.fillStyle = "#93603b";
+  ctx.fillRect(50, 194, 900, 4);
+  const floorPattern = ctx.createPattern(floorTile, "repeat");
+  if (!floorPattern) throw new Error("Could not create the floor image pattern.");
+  ctx.fillStyle = floorPattern;
+  ctx.fillRect(50, 206, 900, 414);
+  ctx.fillStyle = floorShadow;
+  ctx.fillRect(50, 206, 900, 24);
+  ctx.fillStyle = "rgba(45, 28, 22, .45)";
+  ctx.fillRect(50, 204, 8, 416);
+  ctx.fillRect(942, 204, 8, 416);
+  ctx.fillRect(50, 612, 900, 8);
   drawLamp(ctx, 250, 71);
   drawLamp(ctx, 655, 59);
   drawLamp(ctx, 976, 72);
@@ -224,7 +208,7 @@ function drawPlant(ctx: CanvasRenderingContext2D, x: number, y: number, scale: n
   ctx.fillRect(x + 7 * scale, y - 48 * scale, 9 * scale, 5 * scale);
 }
 
-function drawRecordCabinet(ctx: CanvasRenderingContext2D): void {
+function drawRecordCabinet(ctx: CanvasRenderingContext2D, assets: RoomAssets): void {
   const point = roomToCanvas({ x: 15, y: 19 }, 1000, 620);
   ctx.fillStyle = "rgba(43, 24, 21, .46)";
   ctx.fillRect(point.x - 48, point.y + 7, 100, 9);
@@ -262,8 +246,8 @@ function drawRecordCabinet(ctx: CanvasRenderingContext2D): void {
   ctx.fillRect(point.x - 13, point.y - 16, 14, 10);
   ctx.fillStyle = "#d2ab78";
   ctx.fillRect(point.x - 9, point.y - 23, 2, 2);
-  drawStool(ctx, { x: point.x - 31, y: point.y + 24 }, .28);
-  drawStool(ctx, { x: point.x + 30, y: point.y + 24 }, .28);
+  drawStoolImage(ctx, assets.stool, { x: point.x - 31, y: point.y + 24 }, 42, 42);
+  drawStoolImage(ctx, assets.stool, { x: point.x + 30, y: point.y + 24 }, 42, 42);
 }
 
 function drawDrumCorner(ctx: CanvasRenderingContext2D): void {
@@ -307,151 +291,109 @@ function drawAmp(ctx: CanvasRenderingContext2D): void {
   ctx.fillRect(point.x + 14 * scale, point.y - 50 * scale, 4 * scale, 4 * scale);
 }
 
-function drawRug(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number): void {
-  polygon(ctx, [
-    { x: x - 65 * scale, y: y + 16 * scale },
-    { x: x - 45 * scale, y: y - 15 * scale },
-    { x: x + 47 * scale, y: y - 15 * scale },
-    { x: x + 66 * scale, y: y + 16 * scale }
-  ], "#71302f");
+function drawRug(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  ctx.fillStyle = "rgba(33, 18, 17, .45)";
+  ctx.fillRect(x - 88, y - 45, 176, 100);
+  ctx.fillStyle = "#71302f";
+  ctx.fillRect(x - 86, y - 48, 172, 96);
   ctx.fillStyle = "#a64c40";
-  ctx.fillRect(x - 52 * scale, y - 8 * scale, 104 * scale, 3 * scale);
+  ctx.fillRect(x - 78, y - 40, 156, 80);
+  ctx.fillStyle = "#a64c40";
+  ctx.fillRect(x - 72, y - 34, 144, 3);
   ctx.fillStyle = "#d4a25f";
-  ctx.fillRect(x - 45 * scale, y + 8 * scale, 90 * scale, 2 * scale);
+  ctx.fillRect(x - 72, y + 31, 144, 2);
   ctx.fillStyle = "rgba(235, 190, 112, .45)";
-  ctx.fillRect(x - 39 * scale, y - 1 * scale, 3 * scale, 3 * scale);
-  ctx.fillRect(x + 36 * scale, y - 1 * scale, 3 * scale, 3 * scale);
+  for (let mark = -60; mark <= 60; mark += 20) {
+    ctx.fillRect(x + mark, y - 18, 4, 4);
+    ctx.fillRect(x + mark, y + 16, 4, 4);
+  }
 }
 
-function drawStool(ctx: CanvasRenderingContext2D, point: RoomPoint, depth: number): void {
-  const scale = .66 + depth * .34;
+function drawStoolImage(ctx: CanvasRenderingContext2D, image: HTMLCanvasElement, point: RoomPoint, width: number, height: number): void {
   ctx.fillStyle = "rgba(43, 25, 21, .42)";
-  ctx.fillRect(point.x - 10 * scale, point.y + 2 * scale, 22 * scale, 6 * scale);
-  ctx.fillStyle = "#49332a";
-  ctx.fillRect(point.x - 7 * scale, point.y - 8 * scale, 4 * scale, 13 * scale);
-  ctx.fillRect(point.x + 4 * scale, point.y - 8 * scale, 4 * scale, 13 * scale);
-  ctx.fillStyle = "#80523a";
-  ctx.fillRect(point.x - 9 * scale, point.y - 15 * scale, 19 * scale, 4 * scale);
-  ctx.fillStyle = "#70422f";
-  ctx.fillRect(point.x - 11 * scale, point.y - 12 * scale, 23 * scale, 7 * scale);
-  ctx.fillStyle = "#bd8051";
-  ctx.fillRect(point.x - 8 * scale, point.y - 11 * scale, 17 * scale, 3 * scale);
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y + height * .35, width * .28, height * .1, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.drawImage(image, point.x - width / 2, point.y - height / 2, width, height);
 }
 
-function drawTable(ctx: CanvasRenderingContext2D, table: CafeTable): void {
+function drawTable(ctx: CanvasRenderingContext2D, table: CafeTable, assets: RoomAssets): void {
   const center = roomToCanvas(table, 1000, 620);
-  const depth = table.y / 100;
-  const scale = .72 + depth * .34;
-  drawRug(ctx, center.x, center.y, scale);
+  drawRug(ctx, center.x, center.y);
   for (const offset of [
-    { x: -8, y: 7 }, { x: 8, y: 7 }, { x: -8, y: -7 },
-    { x: 8, y: -7 }, { x: -16, y: 0 }, { x: 16, y: 0 }
+    { x: -8, y: 0 }, { x: 8, y: 0 }, { x: -7, y: 9 },
+    { x: 7, y: 9 }, { x: -7, y: -9 }, { x: 7, y: -9 }
   ]) {
     const stool = roomToCanvas({ x: table.x + offset.x, y: table.y + offset.y }, 1000, 620);
-    drawStool(ctx, stool, depth);
+    drawStoolImage(ctx, assets.stool, stool, 42, 42);
   }
-
-  ctx.fillStyle = "rgba(39, 23, 21, .42)";
-  ctx.fillRect(center.x - 36 * scale, center.y + 6 * scale, 74 * scale, 10 * scale);
-  ctx.fillStyle = "#59372c";
-  ctx.fillRect(center.x - 27 * scale, center.y - 9 * scale, 8 * scale, 30 * scale);
-  ctx.fillRect(center.x + 19 * scale, center.y - 9 * scale, 8 * scale, 30 * scale);
-  polygon(ctx, [
-    { x: center.x - 45 * scale, y: center.y - 15 * scale },
-    { x: center.x - 38 * scale, y: center.y - 28 * scale },
-    { x: center.x + 38 * scale, y: center.y - 28 * scale },
-    { x: center.x + 45 * scale, y: center.y - 15 * scale },
-    { x: center.x + 39 * scale, y: center.y - 4 * scale },
-    { x: center.x - 39 * scale, y: center.y - 4 * scale }
-  ], "#805035");
-  polygon(ctx, [
-    { x: center.x - 40 * scale, y: center.y - 16 * scale },
-    { x: center.x - 34 * scale, y: center.y - 25 * scale },
-    { x: center.x + 34 * scale, y: center.y - 25 * scale },
-    { x: center.x + 40 * scale, y: center.y - 16 * scale },
-    { x: center.x + 35 * scale, y: center.y - 8 * scale },
-    { x: center.x - 35 * scale, y: center.y - 8 * scale }
-  ], "#c18a57");
-  ctx.fillStyle = "rgba(255, 222, 166, .35)";
-  ctx.fillRect(center.x - 29 * scale, center.y - 23 * scale, 47 * scale, 2 * scale);
-  ctx.fillStyle = "#efe2bf";
-  ctx.font = `bold ${Math.max(9, 10 * scale)}px monospace`;
-  ctx.textAlign = "center";
-  ctx.fillText(table.name, center.x, center.y - 32 * scale);
-
-  ctx.fillStyle = "#f1dfba";
-  ctx.fillRect(center.x + 19 * scale, center.y - 21 * scale, 7 * scale, 9 * scale);
-  ctx.fillStyle = "#884c37";
-  ctx.fillRect(center.x + 20 * scale, center.y - 23 * scale, 5 * scale, 3 * scale);
-  ctx.fillStyle = "#dfa65e";
-  ctx.fillRect(center.x + 21 * scale, center.y - 20 * scale, 3 * scale, 4 * scale);
-  const cardGlow = ctx.createRadialGradient(center.x, center.y - 18 * scale, 2, center.x, center.y - 18 * scale, 36 * scale);
-  cardGlow.addColorStop(0, "rgba(255, 218, 125, .32)");
-  cardGlow.addColorStop(1, "rgba(255, 193, 91, 0)");
-  ctx.fillStyle = cardGlow;
-  ctx.fillRect(center.x - 38 * scale, center.y - 53 * scale, 76 * scale, 72 * scale);
+  ctx.drawImage(assets.table, center.x - 64, center.y - 64, 128, 128);
+  const glow = ctx.createRadialGradient(center.x, center.y - 12, 1, center.x, center.y - 12, 42);
+  glow.addColorStop(0, "rgba(255, 220, 136, .4)");
+  glow.addColorStop(1, "rgba(255, 195, 91, 0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(center.x - 42, center.y - 54, 84, 76);
   ctx.fillStyle = "#f4e3b9";
-  ctx.fillRect(center.x - 12 * scale, center.y - 23 * scale, 24 * scale, 13 * scale);
+  ctx.fillRect(center.x - 16, center.y - 23, 32, 18);
   ctx.fillStyle = "#a7513e";
-  ctx.fillRect(center.x - 9 * scale, center.y - 20 * scale, 18 * scale, 2 * scale);
+  ctx.fillRect(center.x - 12, center.y - 20, 24, 2);
   ctx.fillStyle = "#70422f";
-  ctx.font = `bold ${Math.max(5, 5 * scale)}px monospace`;
-  ctx.fillText("お題・2択", center.x, center.y - 13 * scale);
+  ctx.font = "bold 8px monospace";
+  ctx.textAlign = "center";
+  ctx.fillText("お題・2択", center.x, center.y - 9);
+  ctx.fillStyle = "#efe2bf";
+  ctx.font = "bold 10px monospace";
+  ctx.fillText(table.name, center.x, center.y - 31);
   ctx.textAlign = "left";
 }
 
-function drawAvatar(ctx: CanvasRenderingContext2D, avatar: RoomAvatar, tables: CafeTable[]): void {
+function drawAvatar(
+  ctx: CanvasRenderingContext2D,
+  avatar: RoomAvatar,
+  tables: CafeTable[],
+  assets: RoomAssets,
+  animationFrame: number
+): void {
   const sittingTable = avatar.sittingTableId ? tables.find((table) => table.id === avatar.sittingTableId) : undefined;
   const logical = sittingTable ? { x: sittingTable.x, y: sittingTable.y + 8 } : avatar;
   const point = roomToCanvas(logical, 1000, 620);
-  const depth = logical.y / 100;
-  const unit = .8 + depth * .3;
   ctx.fillStyle = "rgba(42, 22, 20, .38)";
-  ctx.fillRect(point.x - 12 * unit, point.y + 2 * unit, 25 * unit, 5 * unit);
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y - 3, 14, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
 
-  if (sittingTable) {
-    ctx.fillStyle = "#49332a";
-    ctx.fillRect(point.x - 12 * unit, point.y - 5 * unit, 25 * unit, 6 * unit);
-    ctx.fillStyle = avatar.avatarColor;
-    ctx.fillRect(point.x - 9 * unit, point.y - 18 * unit, 18 * unit, 13 * unit);
-    ctx.fillStyle = "#f1c79f";
-    ctx.fillRect(point.x + 3 * unit, point.y - 24 * unit, 11 * unit, 11 * unit);
-    ctx.fillStyle = "#5c382c";
-    ctx.fillRect(point.x + 5 * unit, point.y - 27 * unit, 9 * unit, 4 * unit);
-    ctx.fillStyle = "#33302d";
-    ctx.fillRect(point.x - 7 * unit, point.y - 4 * unit, 18 * unit, 5 * unit);
-    ctx.fillStyle = "#f5d17d";
-    ctx.fillRect(point.x + 5 * unit, point.y - 20 * unit, 3 * unit, 3 * unit);
+  const image = assets.avatars[avatar.avatarId];
+  const cellWidth = image.width / 3;
+  const cellHeight = image.height / 2;
+  const column = avatar.direction === "up" ? 2 : avatar.direction === "left" || avatar.direction === "right" ? 1 : 0;
+  const row = (avatar.isMoving ?? avatar.movingUntil > Date.now()) && animationFrame % 2 === 1 ? 1 : 0;
+  const destinationWidth = 64;
+  const destinationHeight = 64;
+  const drawSprite = (destinationX: number) => ctx.drawImage(
+    image,
+    column * cellWidth,
+    row * cellHeight,
+    cellWidth,
+    cellHeight,
+    destinationX,
+    point.y - destinationHeight,
+    destinationWidth,
+    destinationHeight
+  );
+  if (avatar.direction === "left") {
+    ctx.save();
+    ctx.translate(point.x, 0);
+    ctx.scale(-1, 1);
+    drawSprite(-destinationWidth / 2);
+    ctx.restore();
   } else {
-    ctx.fillStyle = "#4f352c";
-    ctx.fillRect(point.x - 8 * unit, point.y - 24 * unit, 16 * unit, 16 * unit);
-    ctx.fillStyle = "#efc49e";
-    ctx.fillRect(point.x - 7 * unit, point.y - 26 * unit, 14 * unit, 13 * unit);
-    ctx.fillStyle = "#58372c";
-    ctx.fillRect(point.x - 8 * unit, point.y - 29 * unit, 16 * unit, 5 * unit);
-    ctx.fillRect(point.x - 10 * unit, point.y - 25 * unit, 4 * unit, 8 * unit);
-    ctx.fillStyle = "#302724";
-    ctx.fillRect(point.x - 3 * unit, point.y - 20 * unit, 2 * unit, 2 * unit);
-    ctx.fillRect(point.x + 3 * unit, point.y - 20 * unit, 2 * unit, 2 * unit);
-    ctx.fillStyle = avatar.avatarColor;
-    ctx.fillRect(point.x - 10 * unit, point.y - 12 * unit, 20 * unit, 13 * unit);
-    ctx.fillStyle = "rgba(255, 228, 172, .65)";
-    ctx.fillRect(point.x - 7 * unit, point.y - 11 * unit, 5 * unit, 2 * unit);
-    ctx.fillStyle = "#e9c18a";
-    ctx.fillRect(point.x - 12 * unit, point.y - 9 * unit, 3 * unit, 9 * unit);
-    ctx.fillRect(point.x + 9 * unit, point.y - 9 * unit, 3 * unit, 9 * unit);
-    ctx.fillStyle = "#4b352d";
-    ctx.fillRect(point.x - 8 * unit, point.y + 1 * unit, 6 * unit, 7 * unit);
-    ctx.fillRect(point.x + 2 * unit, point.y + 1 * unit, 6 * unit, 7 * unit);
-    ctx.fillStyle = "#dfb76e";
-    ctx.fillRect(point.x - 9 * unit, point.y + 7 * unit, 7 * unit, 3 * unit);
-    ctx.fillRect(point.x + 2 * unit, point.y + 7 * unit, 7 * unit, 3 * unit);
+    drawSprite(point.x - destinationWidth / 2);
   }
 
   ctx.fillStyle = "#fff0cf";
-  ctx.font = `bold ${Math.max(9, 10 * unit)}px monospace`;
+  ctx.font = "bold 10px monospace";
   ctx.textAlign = "center";
-  ctx.fillText(avatar.nickname, point.x, point.y - (sittingTable ? 31 : 34) * unit);
+  ctx.fillText(avatar.nickname, point.x, point.y - destinationHeight - 3);
   ctx.textAlign = "left";
 }
 
@@ -462,28 +404,40 @@ export function drawCafeRoom(
   user: User,
   position: RoomPoint,
   players: RoomAvatar[],
-  sittingTableId: string | null
+  sittingTableId: string | null,
+  assets: RoomAssets,
+  moving: boolean,
+  facing: RoomAvatar["direction"],
+  animationFrame: number
 ): void {
   ctx.imageSmoothingEnabled = false;
-  drawRoomShell(ctx);
+  drawRoomShell(ctx, assets.floor);
   const currentTopic = tables.find((table) => table.currentTopic)?.currentTopic || tables[0]?.poll.question || "音をならそう!";
   drawWallDecor(ctx, currentTopic, boards[0]);
-  drawRecordCabinet(ctx);
+  drawRecordCabinet(ctx, assets);
   drawPlant(ctx, 854, 224, .78);
   drawDrumCorner(ctx);
   drawAmp(ctx);
 
   const avatars: RoomAvatar[] = [
     ...players,
-    { nickname: user.nickname, avatarColor: user.avatarColor, ...position, sittingTableId }
+    {
+      nickname: user.nickname,
+      avatarId: user.avatarId,
+      ...position,
+      direction: facing,
+      movingUntil: 0,
+      sittingTableId,
+      isMoving: moving
+    }
   ];
   const depthLayers = [
-    ...tables.map((table) => ({ depth: table.y, draw: () => drawTable(ctx, table) })),
+    ...tables.map((table) => ({ depth: table.y, draw: () => drawTable(ctx, table, assets) })),
     ...avatars.map((avatar) => ({
       depth: avatar.sittingTableId
         ? (tables.find((table) => table.id === avatar.sittingTableId)?.y ?? avatar.y) + 8
         : avatar.y,
-      draw: () => drawAvatar(ctx, avatar, tables)
+      draw: () => drawAvatar(ctx, avatar, tables, assets, animationFrame)
     }))
   ].sort((a, b) => a.depth - b.depth);
   depthLayers.forEach((layer) => layer.draw());

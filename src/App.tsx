@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type PointerEvent } from "react";
 import { io, type Socket } from "socket.io-client";
 import type { BoardPost, CafeTable, ChatMessage, PlayerAvatar, Report, RoomState, User } from "./types";
+import { getAvatarIdForProfile, type AvatarDirection, type AvatarGender } from "./avatar";
 import { canvasToRoom, moveRoomPosition } from "./room-geometry";
 import { drawCafeRoom, isBoardHit } from "./room-art";
+import { loadRoomAssets, type RoomAssets } from "./room-assets";
 
 type Screen = "cafe" | "board" | "cards" | "admin" | "advisor";
 type Position = { x: number; y: number };
@@ -150,9 +152,9 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
     socket.on("player:joined", (avatar: PlayerAvatar) => {
       if (active) setPlayers((current) => ({ ...current, [avatar.id]: avatar }));
     });
-    socket.on("player:moved", (avatar: Pick<PlayerAvatar, "id" | "x" | "y">) => {
+    socket.on("player:moved", (avatar: Pick<PlayerAvatar, "id" | "x" | "y" | "direction">) => {
       if (active) setPlayers((current) => current[avatar.id]
-        ? { ...current, [avatar.id]: { ...current[avatar.id], ...avatar } }
+        ? { ...current, [avatar.id]: { ...current[avatar.id], ...avatar, movingUntil: Date.now() + 260 } }
         : current);
     });
     socket.on("player:sit", ({ id, tableId }: { id: string; tableId: string | null }) => {
@@ -201,18 +203,22 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
 function JoinScreen({ onJoin }: {
   onJoin: (token: string, user: User) => void;
 }) {
+  const [mode, setMode] = useState<"login" | "register">("login");
   const [inviteCode, setInviteCode] = useState("");
   const [passphrase, setPassphrase] = useState("");
+  const [schoolName, setSchoolName] = useState("");
   const [nickname, setNickname] = useState("");
   const [part, setPart] = useState("Gt");
+  const [gender, setGender] = useState<AvatarGender | "">("");
   const [bandName, setBandName] = useState("");
   const [tagline, setTagline] = useState("");
   const [avatarColor, setAvatarColor] = useState(colors[0]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showSchoolRegistration, setShowSchoolRegistration] = useState(false);
+  const avatarId = gender ? getAvatarIdForProfile(part, gender) : null;
 
-  async function submit(event: FormEvent) {
+  async function submitRegistration(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError("");
@@ -227,7 +233,8 @@ function JoinScreen({ onJoin }: {
           part,
           bandName,
           tagline,
-          avatarColor
+          avatarColor,
+          avatarId
         })
       });
       const result = await response.json() as { token?: string; user?: User; error?: string };
@@ -235,6 +242,28 @@ function JoinScreen({ onJoin }: {
       onJoin(result.token, result.user);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "入室できませんでした。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitLogin(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ schoolName, nickname, passphrase })
+      });
+      const result = await response.json() as { token?: string; user?: User; error?: string };
+      if (!response.ok || !result.token || !result.user) {
+        throw new Error(result.error || "ニックネームまたは合言葉が正しくありません。");
+      }
+      onJoin(result.token, result.user);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "ログインできませんでした。");
     } finally {
       setBusy(false);
     }
@@ -263,9 +292,18 @@ function JoinScreen({ onJoin }: {
         <p className="eyebrow">AFTER-SCHOOL MUSIC TAVERN</p>
         <h1 id="join-title">扉の向こうは、放課後。</h1>
         <p className="muted">仲間の音が待つ、軽音部のオンライン酒場。</p>
-        <div className="window-caption"><span className="cursor-blink">▶</span> 招待された部員の入室受付中</div>
+        <div className="window-caption"><span className="cursor-blink">▶</span> {mode === "login" ? "登録済みの部員はこちら" : "招待された部員の新規登録"}</div>
       </div>
-      <form onSubmit={submit}>
+      {mode === "login" ? <form onSubmit={submitLogin}>
+        <label>学校名<input required maxLength={100} value={schoolName} onChange={(e) => setSchoolName(e.target.value)} autoComplete="organization" placeholder="登録した学校名" /></label>
+        <label>ニックネーム<input required maxLength={16} value={nickname} onChange={(e) => setNickname(e.target.value)} autoComplete="nickname" placeholder="登録した表示名" /></label>
+        <label>組織の合言葉<input required type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="current-password" placeholder="部内合言葉" /></label>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="primary-button full-width join-button" disabled={busy}>
+          {busy ? <><span className="door-spinner" aria-hidden="true" />照合しています…</> : <><span className="cursor-blink" aria-hidden="true">▶</span> 部室に再入室</>}
+        </button>
+        <button className="text-button auth-switch" type="button" onClick={() => { setError(""); setMode("register"); }}>はじめての方はこちら（新規登録）</button>
+      </form> : <form onSubmit={submitRegistration}>
         <label>招待コード<input required value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} autoComplete="off" placeholder="招待コードを入力" /></label>
         <label>部内合言葉<input required type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="current-password" placeholder="合言葉を入力" /></label>
         <div className="form-grid">
@@ -274,17 +312,35 @@ function JoinScreen({ onJoin }: {
             <option value="Vo">Vo</option><option value="Gt">Gt</option><option value="Ba">Ba</option><option value="Dr">Dr</option><option value="Key">Key</option><option value="Other">その他</option>
           </select></label>
         </div>
+        <div className="avatar-setting-row">
+          <label>性別（アバター設定用）
+            <select required value={gender} onChange={(event) => {
+              const value = event.currentTarget.value;
+              if (value === "male" || value === "female" || value === "") setGender(value);
+            }}>
+              <option value="">選択してください</option>
+              <option value="male">男性</option>
+              <option value="female">女性</option>
+            </select>
+          </label>
+          <div className="avatar-auto-preview" aria-live="polite">
+            {avatarId && <span className="avatar-sheet-preview" style={{ backgroundImage: `url("/assets/avatar_${avatarId}.png")` }} />}
+            <small>{avatarId ? `${gender === "male" ? "男子" : "女子"}・${part === "Gt" || part === "Ba" ? "ギターあり" : "手ぶら"}` : "性別を選ぶとアバターが決まります"}</small>
+          </div>
+        </div>
+        <small className="avatar-privacy-note">性別は送信・保存せず、割り当てたアバターだけを保存します。</small>
         <label>バンド名 <span className="optional">（名刺用・任意）</span><input maxLength={40} value={bandName} onChange={(e) => setBandName(e.target.value)} placeholder="例：放課後セッションズ" /></label>
         <label>名刺のひとこと <span className="optional">（任意）</span><input maxLength={80} value={tagline} onChange={(e) => setTagline(e.target.value)} placeholder="コピー曲・好きな音楽など" /></label>
         <div className="color-row"><span>アバターカラー</span>{colors.map((color) => <button key={color} type="button" aria-label={`色 ${color}`} aria-pressed={avatarColor === color} className={`color-dot ${avatarColor === color ? "chosen" : ""}`} style={{ backgroundColor: color }} onClick={() => setAvatarColor(color)} />)}</div>
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="primary-button full-width join-button" disabled={busy}>
+        <button className="primary-button full-width join-button" disabled={busy || !avatarId}>
           {busy ? <><span className="door-spinner" aria-hidden="true" />扉を開いています…</> : <><span className="cursor-blink" aria-hidden="true">▶</span> 部室に入る</>}
         </button>
-      </form>
-      <div className="school-application">
+        <button className="text-button auth-switch" type="button" onClick={() => { setError(""); setMode("login"); }}>すでに登録済みの方はこちら（ログイン）</button>
+      </form>}
+      {mode === "register" && <div className="school-application">
         <button type="button" onClick={() => setShowSchoolRegistration(true)}>新規学校登録申請を開く</button>
-      </div>
+      </div>}
       <p className="fine-print">本名やSNSアカウントなど、個人情報は入力しないでください。</p>
     </section>
     {showSchoolRegistration && <SchoolRegistrationDialog onClose={() => setShowSchoolRegistration(false)} />}
@@ -381,24 +437,47 @@ function SchoolRegistrationDialog({ onClose }: { onClose: () => void }) {
   </dialog>;
 }
 
-function CafeCanvas({ position, tables, boards, user, players, sittingTableId, onTableClick, onViewBoard }: {
+function CafeCanvas({ position, tables, boards, user, players, sittingTableId, moving, facing, onTableClick, onViewBoard }: {
   position: Position;
   tables: CafeTable[];
   boards: BoardPost[];
   user: User;
   players: PlayerAvatar[];
   sittingTableId: string | null;
+  moving: boolean;
+  facing: AvatarDirection;
   onTableClick: (table: CafeTable) => void;
   onViewBoard: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [assets, setAssets] = useState<RoomAssets | null>(null);
+  const [assetError, setAssetError] = useState("");
+  const [animationFrame, setAnimationFrame] = useState(0);
+  const remoteMoving = players.some((player) => player.movingUntil > Date.now());
+
+  useEffect(() => {
+    let active = true;
+    void loadRoomAssets().then((loadedAssets) => {
+      if (active) setAssets(loadedAssets);
+    }).catch((error: unknown) => {
+      console.error("Could not load map artwork", error);
+      if (active) setAssetError("マップ画像を読み込めませんでした。再読み込みしてください。");
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!moving && !remoteMoving) return;
+    const timer = window.setInterval(() => setAnimationFrame((frame) => frame + 1), 180);
+    return () => window.clearInterval(timer);
+  }, [moving, remoteMoving]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
-    if (!canvas || !context) return;
-    drawCafeRoom(context, tables, boards, user, position, players, sittingTableId);
-  }, [position, tables, boards, user, players, sittingTableId]);
+    if (!canvas || !context || !assets) return;
+    drawCafeRoom(context, tables, boards, user, position, players, sittingTableId, assets, moving, facing, animationFrame);
+  }, [position, tables, boards, user, players, sittingTableId, assets, moving, facing, animationFrame]);
 
   function clickMap(event: MouseEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -413,7 +492,10 @@ function CafeCanvas({ position, tables, boards, user, players, sittingTableId, o
     if (nearby && Math.hypot((nearby.x - position.x) * 1.1, nearby.y - position.y) < 16) onTableClick(nearby);
   }
 
-  return <canvas ref={canvasRef} className="cafe-canvas" width={1000} height={620} onClick={clickMap} aria-label="暖色の音楽酒場、千葉の間。テーブルや掲示板を選んで交流できます。" />;
+  return <>
+    <canvas ref={canvasRef} className="cafe-canvas" width={1000} height={620} onClick={clickMap} aria-label="暖色の音楽酒場、千葉の間。テーブルや掲示板を選んで交流できます。" />
+    {!assets && <p className="map-asset-status" role={assetError ? "alert" : "status"}>{assetError || "マップ画像を読み込んでいます…"}</p>}
+  </>;
 }
 
 function ChatPanel({ table, messages, user, token, socket, sitting, onClose, onSittingChange, refresh }: {
@@ -948,6 +1030,8 @@ function MattiApp() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sittingTableId, setSittingTableId] = useState<string | null>(null);
   const [joystick, setJoystick] = useState<Direction>({ x: 0, y: 0 });
+  const [isMoving, setIsMoving] = useState(false);
+  const [facing, setFacing] = useState<AvatarDirection>("down");
   const [walkTarget, setWalkTarget] = useState<Position | null>(null);
   const keys = useRef(new Set<string>());
   const { room, setRoom, messages, players, socket } = useRoom(token, setUser);
@@ -1022,9 +1106,11 @@ function MattiApp() {
         direction.y = dy / distance;
       }
       const magnitude = Math.hypot(direction.x, direction.y);
+      setIsMoving(magnitude > 0);
       if (magnitude) {
         const dx = direction.x / magnitude;
         const dy = direction.y / magnitude;
+        setFacing(Math.abs(dx) > Math.abs(dy) ? dx < 0 ? "left" : "right" : dy < 0 ? "up" : "down");
         socket.current?.emit("player:move", { x: dx, y: dy });
         const nextPosition = moveRoomPosition(position, { x: dx * 1.5, y: dy * 1.5 }, room?.tables);
         if (nextPosition.x === position.x && nextPosition.y === position.y) setWalkTarget(null);
@@ -1108,7 +1194,7 @@ function MattiApp() {
       <div className="cafe-stage">
         <div className="room-caption"><span className="eyebrow">RETRO MUSIC TAVERN</span><h1>千葉の間</h1><p>{room?.open ? "営業中 · 音楽好きとゆるくつながろう" : "ただいま閉店中 · 水曜・土曜 20:30〜21:30"}</p></div>
         {room?.closedByAdmin && <div className="closed-overlay">運営の判断で一時閉室しています</div>}
-        <CafeCanvas position={position} tables={room?.tables || []} boards={room?.boards || []} user={user} players={Object.values(players).filter((player) => player.id !== user.id)} sittingTableId={sittingTableId} onViewBoard={() => navigate("board")} onTableClick={(table) => {
+        <CafeCanvas position={position} tables={room?.tables || []} boards={room?.boards || []} user={user} players={Object.values(players).filter((player) => player.id !== user.id)} sittingTableId={sittingTableId} moving={isMoving} facing={facing} onViewBoard={() => navigate("board")} onTableClick={(table) => {
           if (room?.open) setSelectedId(table.id);
         }} />
         {room?.open && <button

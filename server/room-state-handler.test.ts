@@ -32,6 +32,7 @@ const user: User = {
   tagline: "Hello",
   part: "Gt",
   avatarColor: "#123abc",
+  avatarId: "boy_guitar",
   fiscalYear: 2026,
   role: "member"
 };

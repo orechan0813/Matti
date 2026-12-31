@@ -11,6 +11,7 @@ import {
   verifyPassphrase
 } from "./supabase.ts";
 import { isRoomOpenFor, isWithinRoomHours } from "./room-hours.ts";
+import { isAvatarId } from "../src/avatar.ts";
 import type { User } from "../src/types.ts";
 
 interface JoinRequest {
@@ -95,12 +96,13 @@ export async function joinHandler(
     nickname,
     part,
     avatarColor,
+    avatarId,
     bandName = "",
     tagline = ""
   } = body || {};
 
   if (typeof inviteCode !== "string" || typeof passphrase !== "string" || typeof nickname !== "string"
-    || typeof part !== "string" || typeof avatarColor !== "string"
+    || typeof part !== "string" || typeof avatarColor !== "string" || !isAvatarId(avatarId)
     || (tagline !== undefined && typeof tagline !== "string")
     || (bandName !== undefined && typeof bandName !== "string")) {
     res.status(400).json({ error: "入力内容を確認してください。" });
@@ -171,6 +173,7 @@ export async function joinHandler(
       tokenHash: dependencies.hash(token),
       nickname: cleanNickname,
       avatar: avatarColor,
+      avatarId,
       part,
       favoriteBand: cleanBandName,
       bio: cleanTagline

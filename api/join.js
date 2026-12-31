@@ -120,6 +120,19 @@ function hash(value) {
 // server/supabase.ts
 import { createHash as createHash2, randomInt, randomUUID as randomUUID2, scryptSync, timingSafeEqual } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
+
+// src/avatar.ts
+var avatarIds = [
+  "boy_guitar",
+  "girl_guitar",
+  "boy_plain",
+  "girl_plain"
+];
+function isAvatarId(value) {
+  return typeof value === "string" && avatarIds.some((avatarId) => avatarId === value);
+}
+
+// server/supabase.ts
 var adminClient;
 function getSupabaseAdmin() {
   if (adminClient) return adminClient;
@@ -154,6 +167,7 @@ function toUser(profile) {
     tagline: profile.bio || "",
     part: profile.part,
     avatarColor,
+    avatarId: isAvatarId(profile.avatar_sprite) ? profile.avatar_sprite : profile.part === "Gt" || profile.part === "Ba" ? "boy_guitar" : "boy_plain",
     fiscalYear: profile.fiscal_year,
     role
   };
@@ -189,6 +203,7 @@ async function joinWithInvitation(input) {
       p_token_hash: input.tokenHash,
       p_nickname: input.nickname,
       p_avatar: input.avatar,
+      p_avatar_sprite: input.avatarId,
       p_part: input.part,
       p_favorite_band: input.favoriteBand,
       p_bio: input.bio
@@ -299,10 +314,11 @@ async function joinHandler(req, res, overrides = {}) {
     nickname,
     part,
     avatarColor,
+    avatarId,
     bandName = "",
     tagline = ""
   } = body || {};
-  if (typeof inviteCode !== "string" || typeof passphrase !== "string" || typeof nickname !== "string" || typeof part !== "string" || typeof avatarColor !== "string" || tagline !== void 0 && typeof tagline !== "string" || bandName !== void 0 && typeof bandName !== "string") {
+  if (typeof inviteCode !== "string" || typeof passphrase !== "string" || typeof nickname !== "string" || typeof part !== "string" || typeof avatarColor !== "string" || !isAvatarId(avatarId) || tagline !== void 0 && typeof tagline !== "string" || bandName !== void 0 && typeof bandName !== "string") {
     res.status(400).json({ error: "\u5165\u529B\u5185\u5BB9\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
     return;
   }
@@ -366,6 +382,7 @@ async function joinHandler(req, res, overrides = {}) {
       tokenHash: dependencies.hash(token),
       nickname: cleanNickname,
       avatar: avatarColor,
+      avatarId,
       part,
       favoriteBand: cleanBandName,
       bio: cleanTagline
