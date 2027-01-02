@@ -112,6 +112,7 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
       const state = await request<RoomState>("/api/state", token);
       setRoom(state);
       setUser(state.currentUser);
+      if (!state.open) window.dispatchEvent(new Event("matti:room-closed"));
     } catch (error) {
       if (error instanceof ApiRequestError && error.status === 401) {
         localStorage.removeItem("matti-session");
@@ -157,10 +158,13 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
     let active = true;
     let pollingTimer: number | undefined;
     let statePollingTimer: number | undefined;
-    const stopPolling = () => {
+    const stopCommunityPolling = () => {
       if (pollingTimer !== undefined) window.clearInterval(pollingTimer);
-      if (statePollingTimer !== undefined) window.clearInterval(statePollingTimer);
       pollingTimer = undefined;
+    };
+    const stopPolling = () => {
+      stopCommunityPolling();
+      if (statePollingTimer !== undefined) window.clearInterval(statePollingTimer);
       statePollingTimer = undefined;
     };
     const pollCommunity = async () => {
@@ -180,14 +184,14 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
       void refresh();
       void pollCommunity();
       pollingTimer = window.setInterval(() => void pollCommunity(), 2500);
-      statePollingTimer = window.setInterval(() => void refresh(), 10_000);
     };
     const socket = io({ auth: { token }, reconnection: false });
     socketRef.current = socket;
     void refresh();
+    statePollingTimer = window.setInterval(() => void refresh(), 15_000);
     socket.on("connect", () => {
       if (import.meta.env.PROD) startPolling();
-      else stopPolling();
+      else stopCommunityPolling();
     });
     socket.on("connect_error", startPolling);
     socket.on("disconnect", startPolling);
@@ -195,6 +199,7 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
       if (active) {
         setRoom(state);
         setUser(state.currentUser);
+        if (!state.open) window.dispatchEvent(new Event("matti:room-closed"));
       }
     });
     socket.on("chat:reset", () => {
@@ -253,6 +258,7 @@ function useRoom(token: string | null, setUser: (user: User | null) => void) {
         open: closed ? false : current.alwaysOpen,
         closedByAdmin: closed
       }));
+      if (closed) window.dispatchEvent(new Event("matti:room-closed"));
     });
     socket.on("moderation:muted", () => window.dispatchEvent(new CustomEvent("matti:notice", { detail: "少しだけ発言をお休み中です。" })));
     socket.on("moderation:unmuted", () => window.dispatchEvent(new CustomEvent("matti:notice", { detail: "発言できるようになりました。" })));
@@ -550,14 +556,18 @@ function CafeCanvas({ position, tables, boards, user, players, sittingTableId, m
   }, [position, tables, boards, user, players, sittingTableId, assets, moving, facing, animationFrame]);
 
   function clickMap(event: MouseEvent<HTMLCanvasElement>) {
+    const canvas = event.currentTarget;
     const rect = event.currentTarget.getBoundingClientRect();
-    const localPoint = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    const boardPoint = { x: localPoint.x * 1000 / rect.width, y: localPoint.y * 620 / rect.height };
+    const localPoint = {
+      x: (event.clientX - rect.left) * canvas.width / rect.width,
+      y: (event.clientY - rect.top) * canvas.height / rect.height
+    };
+    const boardPoint = localPoint;
     if (isBoardHit(boardPoint)) {
       onViewBoard();
       return;
     }
-    const { x, y } = canvasToRoom(localPoint, rect.width, rect.height);
+    const { x, y } = canvasToRoom(localPoint, canvas.width, canvas.height);
     const nearby = tables.find((table) => Math.hypot((table.x - x) * 1.1, table.y - y) < 10);
     if (nearby && Math.hypot((nearby.x - position.x) * 1.1, nearby.y - position.y) < 16) onTableClick(nearby);
   }
@@ -1213,6 +1223,7 @@ function MattiApp() {
   const [isMoving, setIsMoving] = useState(false);
   const [facing, setFacing] = useState<AvatarDirection>("down");
   const [walkTarget, setWalkTarget] = useState<Position | null>(null);
+  const [departureNotice, setDepartureNotice] = useState<string | null>(null);
   const keys = useRef(new Set<string>());
   const { room, setRoom, messages, players, socket, appendMessage, replaceHistory } = useRoom(token, setUser);
   const selectedTable = room?.tables.find((table) => table.id === selectedId) || null;
@@ -1290,6 +1301,22 @@ function MattiApp() {
   }, [socket]);
 
   useEffect(() => {
+    const forceExit = () => {
+      if (!token || departureNotice) return;
+      setDepartureNotice("本日の営業時間は終了しました（また水・土 20:30にお待ちしています）");
+      socket.current?.emit("table:leave");
+      setSelectedId(null);
+      setSittingTableId(null);
+      setJoystick({ x: 0, y: 0 });
+      setWalkTarget(null);
+      keys.current.clear();
+      leave();
+    };
+    window.addEventListener("matti:room-closed", forceExit);
+    return () => window.removeEventListener("matti:room-closed", forceExit);
+  }, [token, departureNotice, socket]);
+
+  useEffect(() => {
     const keyDown = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase();
       if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) {
@@ -1333,7 +1360,8 @@ function MattiApp() {
         direction.y = dy / distance;
       }
       const magnitude = Math.hypot(direction.x, direction.y);
-      setIsMoving(magnitude > 0);
+      setIsMoving(Boolean(room?.open) && magnitude > 0);
+      if (!room?.open) return;
       if (magnitude) {
         const dx = direction.x / magnitude;
         const dy = direction.y / magnitude;
@@ -1345,7 +1373,7 @@ function MattiApp() {
       }
     }, 75);
     return () => window.clearInterval(timer);
-  }, [joystick, walkTarget, position, socket]);
+  }, [joystick, walkTarget, position, socket, room?.open]);
 
   function join(nextToken: string, nextUser: User) {
     localStorage.setItem("matti-session", nextToken);
@@ -1403,7 +1431,16 @@ function MattiApp() {
 
   function stopMoving() { setJoystick({ x: 0, y: 0 }); }
 
-  if (!token || !user) return <JoinScreen onJoin={join} />;
+  if (!token || !user) return <>
+    <JoinScreen onJoin={join} />
+    {departureNotice && <div className="departure-modal" role="alertdialog" aria-modal="true" aria-labelledby="departure-title">
+      <section>
+        <h2 id="departure-title">本日の営業は終了しました</h2>
+        <p>{departureNotice}</p>
+        <button className="primary-button" type="button" onClick={() => setDepartureNotice(null)}>ログイン画面へ</button>
+      </section>
+    </div>}
+  </>;
 
   const isStaff = user.role === "moderator" || user.role === "admin";
   const currentTable = selectedTable;

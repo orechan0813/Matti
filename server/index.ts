@@ -78,6 +78,7 @@ const roomOverrideCache = createRoomOverrideCache(getRoomOverride);
 const playerPositions = new Map<string, { x: number; y: number }>();
 const lastMoveAt = new Map<string, number>();
 let chatEpoch = 0;
+let checkingClosedRoomSockets = false;
 
 if (process.env.NODE_ENV === "production"
   && (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY)) {
@@ -113,6 +114,26 @@ async function isRoomOpenForSchool(schoolName: string): Promise<boolean> {
   return isRoomOpenFor(schoolName, roomOverrideCache.get, isRoomOpen);
 }
 
+async function ejectClosedRoomSockets(): Promise<void> {
+  if (checkingClosedRoomSockets) return;
+  checkingClosedRoomSockets = true;
+  try {
+    for (const [socketId, user] of [...socketUsers]) {
+      const socket = io.sockets.sockets.get(socketId);
+      if (!socket) continue;
+      try {
+        if (await isRoomOpenForSchool(user.schoolName)) continue;
+        socket.emit("room:closed", { closed: true });
+        socket.disconnect(true);
+      } catch (error) {
+        console.error("Closed-room socket check failed", error);
+      }
+    }
+  } finally {
+    checkingClosedRoomSockets = false;
+  }
+}
+
 function tokyoDateKey(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo", dateStyle: "short" }).format(new Date());
 }
@@ -138,6 +159,7 @@ function clearRoomChat(): void {
 }
 
 function checkRoomLifecycle(): void {
+  void ejectClosedRoomSockets();
   const date = tokyoDateKey();
   const open = isRoomOpen();
   const shouldClear = date !== lastRoomDate || (wasRoomOpen && !open);
@@ -354,6 +376,7 @@ app.post("/api/vote", (req, res) => voteHandler(req, res));
 app.post("/api/admin-room-override", (req, res) => adminRoomOverrideHandler(req, res, {
   onUpdated: () => {
     roomOverrideCache.clear();
+    checkRoomLifecycle();
     broadcastState();
   }
 }));
@@ -1114,7 +1137,7 @@ async function runPatrol(): Promise<void> {
 }
 
 setInterval(() => void runPatrol(), 15 * 60 * 1000).unref();
-setInterval(checkRoomLifecycle, 30 * 1000).unref();
+setInterval(checkRoomLifecycle, 15 * 1000).unref();
 
 if (process.env.NODE_ENV === "production") {
   const clientBuild = resolve(dirname(fileURLToPath(import.meta.url)), "../dist");

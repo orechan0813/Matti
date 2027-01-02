@@ -256,6 +256,10 @@ export async function chatHandler(request: ApiRequest, response: ApiResponse): P
       response.status(400).json({ error: "安全フィルターにより送信できませんでした。" });
       return;
     }
+    if (!await roomIsOpen(session.user)) {
+      response.status(403).json({ error: "お店は閉店中です。" });
+      return;
+    }
     const { data, error } = await supabase.from("matti_http_chat_messages")
       .insert({
         table_id: table.id,
@@ -346,6 +350,10 @@ export async function boardHandler(request: ApiRequest, response: ApiResponse): 
       response.status(400).json({ error: "安全フィルターにより投稿できませんでした。" });
       return;
     }
+    if (!await roomIsOpen(session.user)) {
+      response.status(403).json({ error: "お店は閉店中です。" });
+      return;
+    }
     const expiresAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
     const { data, error } = await supabase.from("matti_board_posts")
       .insert({
@@ -434,6 +442,10 @@ export async function presenceHandler(request: ApiRequest, response: ApiResponse
         response.status(400).json({ error: "テーブルの近くで着席してください。" });
         return;
       }
+    }
+    if (!await roomIsOpen(session.user)) {
+      response.status(403).json({ error: "お店は閉店中です。" });
+      return;
     }
     const { error } = await supabase.from("matti_room_presence").upsert({
       user_id: session.user.id,
