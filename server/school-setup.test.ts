@@ -11,9 +11,12 @@ const targets: SchoolApprovalEmailTargets = {
   setup_token_id: "abcdefab-cdef-4abc-8def-abcdefabcdef",
   registration_id: "12345678-1234-4234-8234-123456789012",
   school_name: "桜高校",
+  club_name: "軽音楽部",
+  source: "school",
   applicant_name: "山田 花子",
   applicant_email: "applicant@example.jp",
-  advisor_email: "advisor@example.jp"
+  advisor_email: "advisor@example.jp",
+  tutti_admin_email: null
 };
 
 test("school registration can be claimed and emailed only once", async () => {
@@ -56,6 +59,25 @@ test("school registration can be claimed and emailed only once", async () => {
   assert.ok(token);
   assert.notEqual(hashInviteCode(token), token);
   assert.equal(results.find(Boolean)?.expiresAt, "2026-12-31T04:00:00.000Z");
+  assert.equal(results.find(Boolean)?.emailStatus, "sent");
+  assert.match(sentSetupUrl, /\/setup\?token=/u);
+});
+
+test("Tutti approval keeps the setup URL available when email is unconfigured", async () => {
+  const statuses: string[] = [];
+  let emailCalls = 0;
+  const tuttiTargets = { ...targets, source: "tutti" as const, tutti_admin_email: "tutti-admin@example.jp" };
+  const result = await approveSchoolRegistrationAndNotify(targets.registration_id, null, {
+    environment: { MATTI_APP_URL: "https://matti.example" },
+    now: () => new Date("2026-12-30T04:00:00.000Z"),
+    claim: async () => tuttiTargets,
+    sendEmail: async () => { emailCalls++; },
+    updateNotificationStatus: async (_id, status) => { statuses.push(status); }
+  });
+  assert.equal(result?.emailStatus, "not_configured");
+  assert.equal(emailCalls, 0);
+  assert.deepEqual(statuses, ["failed"]);
+  assert.match(result?.setupUrl || "", /^https:\/\/matti\.example\/setup-passphrase\?token=/u);
 });
 
 class MockApiResponse {
@@ -91,8 +113,13 @@ const apiDependencies = (overrides: Partial<Parameters<typeof schoolSetupHandler
   initialize: async () => ({
     registrationId: targets.registration_id,
     schoolName: targets.school_name,
-    inviteId: "invite-id"
+    clubName: targets.club_name,
+    source: "school" as const,
+    inviteId: "invite-id",
+    maxUses: 100,
+    expiresAt: "2027-03-30T04:00:00.000Z"
   }),
+  inspect: async () => null,
   requestManagement: async () => null,
   manage: async () => ({ status: "invalid" as const, inviteId: null }),
   sendManagementEmail: async () => {},
@@ -119,7 +146,15 @@ test("school setup stores a scrypt school passphrase and returns the first invit
       initializedInput = input;
       if (tokenConsumed) return null;
       tokenConsumed = true;
-      return { registrationId: targets.registration_id, schoolName: targets.school_name, inviteId: "invite-id" };
+      return {
+        registrationId: targets.registration_id,
+        schoolName: targets.school_name,
+        clubName: targets.club_name,
+        source: "school" as const,
+        inviteId: "invite-id",
+        maxUses: 100,
+        expiresAt: "2027-03-30T04:00:00.000Z"
+      };
     }
   });
   assert.equal(response.statusCode, 201);
@@ -140,6 +175,71 @@ test("school setup stores a scrypt school passphrase and returns the first invit
     initialize: async () => null
   });
   assert.equal(repeated.statusCode, 403);
+});
+
+test("Tutti setup preview returns its application identity only for a valid setup link", async () => {
+  const response = new MockApiResponse();
+  let inspectedHash = "";
+  await schoolSetupHandler({
+    method: "POST",
+    headers: {},
+    body: {
+      operation: "inspect",
+      setupToken: "a".repeat(43),
+      challengeId: "abcdefab-cdef-4abc-8def-abcdefabcdef"
+    }
+  }, response, apiDependencies({
+    inspect: async (input) => {
+      inspectedHash = input.setupTokenHash;
+      return { schoolName: "桜高校", clubName: "軽音楽部", source: "tutti" };
+    }
+  }));
+  assert.equal(response.statusCode, 200);
+  assert.equal(inspectedHash, hashInviteCode("a".repeat(43)));
+  assert.deepEqual(response.body, {
+    ok: true,
+    schoolName: "桜高校",
+    clubName: "軽音楽部",
+    source: "tutti"
+  });
+
+  const invalid = new MockApiResponse();
+  await schoolSetupHandler({
+    method: "POST",
+    headers: {},
+    body: { operation: "inspect", setupToken: "a".repeat(43), challengeId: "abcdefab-cdef-4abc-8def-abcdefabcdef" }
+  }, invalid, apiDependencies({ inspect: async () => null }));
+  assert.equal(invalid.statusCode, 403);
+});
+
+test("Tutti setup issues a multi-use code with the fixed ten-year expiry", async () => {
+  let initializeInput: Parameters<NonNullable<Parameters<typeof schoolSetupHandler>[2]>["initialize"]>[0] | undefined;
+  const response = new MockApiResponse();
+  const now = new Date("2026-12-30T04:00:00.000Z");
+  await schoolSetupHandler({
+    method: "POST",
+    headers: {},
+    body: { ...validSetup, tuttiSetup: true }
+  }, response, apiDependencies({
+    now: () => now,
+    initialize: async (input) => {
+      initializeInput = input;
+      return {
+        registrationId: targets.registration_id,
+        schoolName: targets.school_name,
+        clubName: targets.club_name,
+        source: "tutti",
+        inviteId: "invite-id",
+        maxUses: 10_000,
+        expiresAt: new Date(now.getTime() + 3650 * 24 * 60 * 60 * 1000).toISOString()
+      };
+    }
+  }));
+  assert.equal(response.statusCode, 201);
+  assert.equal(initializeInput?.label, "Tutti専用招待コード");
+  assert.equal(initializeInput?.maxUses, 10_000);
+  assert.equal(Date.parse(initializeInput?.expiresAt || "") - now.getTime(), 3650 * 24 * 60 * 60 * 1000);
+  assert.equal((response.body as { maxUses: number }).maxUses, 10_000);
 });
 
 test("school setup rejects malformed and cross-origin requests before consuming a token", async () => {
@@ -291,4 +391,8 @@ test("migration keeps rotation, attempt, and issuance limits in the transaction 
   assert.match(migration, /CREATE TABLE IF NOT EXISTS public\.matti_room_overrides/u);
   assert.match(migration, /CHECK \(action IN \('open', 'close'\)\)/u);
   assert.match(migration, /'matti_room_overrides'/u);
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'school'/u);
+  assert.match(migration, /CREATE FUNCTION public\.matti_get_school_setup_info/u);
+  assert.match(migration, /registration_source = 'tutti'[\s\S]*?INTERVAL '3650 days'/u);
+  assert.match(migration, /Tutti専用招待コード/u);
 });

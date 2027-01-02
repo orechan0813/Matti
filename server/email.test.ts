@@ -7,9 +7,12 @@ const application: SchoolApprovalEmailTargets = {
   setup_token_id: "abcdefab-cdef-4abc-8def-abcdefabcdef",
   registration_id: "registration-id",
   school_name: "桜高校",
+  club_name: "軽音楽部",
+  source: "school",
   applicant_name: "山田 花子",
   applicant_email: "applicant@example.jp",
-  advisor_email: "advisor@example.jp"
+  advisor_email: "advisor@example.jp",
+  tutti_admin_email: null
 };
 
 test("approval mail sends the same one-time setup URL to both recipients in one email request", async () => {
@@ -41,6 +44,26 @@ test("approval mail sends the same one-time setup URL to both recipients in one 
   assert.match(body.text, /1回のみ使用/u);
   assert.match(body.text, /招待コード/u);
   assert.match(body.text, /合言葉/u);
+});
+
+test("Tutti approval email goes only to the registered manager and uses the dedicated URL", async () => {
+  let requestBody = "";
+  await sendSchoolApprovalEmails({
+    ...application,
+    source: "tutti",
+    tutti_admin_email: "tutti-admin@example.jp"
+  }, "https://matti.example/setup-passphrase?token=one-time-token", "2026-12-31T04:00:00.000Z", {
+    RESEND_API_KEY: "test-api-key",
+    RESEND_FROM_EMAIL: "noreply@example.jp"
+  }, async (_input, init) => {
+    requestBody = String(init?.body);
+    return new Response(null, { status: 202 });
+  });
+  const body = JSON.parse(requestBody) as { to: string[]; subject: string; text: string };
+  assert.deepEqual(body.to, ["tutti-admin@example.jp"]);
+  assert.match(body.subject, /Tutti登録申請/u);
+  assert.match(body.text, /setup-passphrase/u);
+  assert.match(body.text, /Tutti専用招待コード/u);
 });
 
 test("approval mail fails explicitly when Resend is not configured or rejects a send", async () => {

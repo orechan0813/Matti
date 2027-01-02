@@ -60,12 +60,14 @@ export interface SafetyEventRow {
 
 export interface SchoolRegistrationRow {
   id: string;
+  source: "school" | "tutti";
   school_name: string;
   club_name: string;
   applicant_name: string;
   applicant_role: string;
   applicant_email: string;
   advisor_email: string;
+  tutti_admin_email: string | null;
   activity_memo: string;
   status: "pending" | "approved" | "rejected";
   notification_status: "not_sent" | "pending" | "sent" | "failed";
@@ -78,15 +80,26 @@ export interface SchoolApprovalEmailTargets {
   setup_token_id: string;
   registration_id: string;
   school_name: string;
+  club_name: string;
+  source: "school" | "tutti";
   applicant_name: string;
   applicant_email: string;
   advisor_email: string;
+  tutti_admin_email: string | null;
 }
 
 export interface SchoolManagementEmailTargets {
   school_name: string;
+  source: "school" | "tutti";
   applicant_email: string;
   advisor_email: string;
+  tutti_admin_email: string | null;
+}
+
+export interface SchoolSetupInfo {
+  schoolName: string;
+  clubName: string;
+  source: "school" | "tutti";
 }
 
 export interface SchoolSetupProfile {
@@ -300,7 +313,15 @@ export async function completeSchoolSetup(input: {
   label: string;
   maxUses: number;
   expiresAt: string;
-}): Promise<{ registrationId: string; schoolName: string; inviteId: string } | null> {
+}): Promise<{
+  registrationId: string;
+  schoolName: string;
+  clubName: string;
+  source: "school" | "tutti";
+  inviteId: string;
+  maxUses: number;
+  expiresAt: string;
+} | null> {
   const { data, error } = await getSupabaseAdmin().rpc("matti_complete_school_setup", {
     p_challenge_id: input.challengeId,
     p_token_hash: input.setupTokenHash,
@@ -314,13 +335,38 @@ export async function completeSchoolSetup(input: {
   const row = (Array.isArray(data) ? data[0] : data) as {
     registration_id: string;
     school_name: string;
+    club_name: string;
+    source: "school" | "tutti";
     invite_code_id: string;
+    max_uses: number;
+    expires_at: string;
   } | undefined;
   return row ? {
     registrationId: row.registration_id,
     schoolName: row.school_name,
-    inviteId: row.invite_code_id
+    clubName: row.club_name,
+    source: row.source,
+    inviteId: row.invite_code_id,
+    maxUses: row.max_uses,
+    expiresAt: row.expires_at
   } : null;
+}
+
+export async function inspectSchoolSetup(input: {
+  challengeId: string | null;
+  setupTokenHash: string;
+}): Promise<SchoolSetupInfo | null> {
+  const { data, error } = await getSupabaseAdmin().rpc("matti_get_school_setup_info", {
+    p_challenge_id: input.challengeId,
+    p_token_hash: input.setupTokenHash
+  });
+  throwIfError(error, "school setup token inspection");
+  const row = (Array.isArray(data) ? data[0] : data) as {
+    school_name: string;
+    club_name: string;
+    source: "school" | "tutti";
+  } | undefined;
+  return row ? { schoolName: row.school_name, clubName: row.club_name, source: row.source } : null;
 }
 
 export async function requestSchoolManagement(input: {
@@ -478,6 +524,7 @@ export async function getSupabaseSafetyEvents(): Promise<SafetyEventRow[]> {
 }
 
 export async function persistSchoolRegistration(application: {
+  source: "school" | "tutti";
   schoolName: string;
   clubName: string;
   applicantName: string;
@@ -485,16 +532,19 @@ export async function persistSchoolRegistration(application: {
   email: string;
   advisorEmail: string;
   activityMemo: string;
+  tuttiAdminEmail?: string;
 }): Promise<string> {
   const { data, error } = await getSupabaseAdmin()
     .from("matti_school_registrations")
     .insert({
+      source: application.source,
       school_name: application.schoolName,
       club_name: application.clubName,
       applicant_name: application.applicantName,
       applicant_role: application.applicantRole,
       applicant_email: application.email,
       advisor_email: application.advisorEmail,
+      tutti_admin_email: application.tuttiAdminEmail || null,
       activity_memo: application.activityMemo
     })
     .select("id")
@@ -507,7 +557,7 @@ export async function persistSchoolRegistration(application: {
 export async function getSupabaseSchoolRegistrations(): Promise<SchoolRegistrationRow[]> {
   const { data, error } = await getSupabaseAdmin()
     .from("matti_school_registrations")
-    .select("id,school_name,club_name,applicant_name,applicant_role,applicant_email,advisor_email,activity_memo,status,notification_status,submitted_at,decided_at,invite_code_id")
+    .select("id,source,school_name,club_name,applicant_name,applicant_role,applicant_email,advisor_email,tutti_admin_email,activity_memo,status,notification_status,submitted_at,decided_at,invite_code_id")
     .order("submitted_at", { ascending: false })
     .limit(100);
   throwIfError(error, "school registration list");
@@ -549,7 +599,7 @@ export async function updateSchoolRegistrationNotificationStatus(
 
 export async function rejectSupabaseSchoolRegistration(
   registrationId: string,
-  decidedBy: string
+  decidedBy: string | null
 ): Promise<boolean> {
   const { data, error } = await getSupabaseAdmin()
     .from("matti_school_registrations")

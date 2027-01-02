@@ -17,6 +17,16 @@ type Screen = "cafe" | "board" | "cards" | "admin" | "advisor";
 type Position = { x: number; y: number };
 type Direction = { x: number; y: number };
 
+function getJoystickDirection(event: PointerEvent<HTMLButtonElement>): Direction {
+  const rect = event.currentTarget.getBoundingClientRect();
+  const radius = Math.max(1, Math.min(rect.width, rect.height) / 2 - 16);
+  const x = (event.clientX - (rect.left + rect.width / 2)) / radius;
+  const y = (event.clientY - (rect.top + rect.height / 2)) / radius;
+  const magnitude = Math.hypot(x, y);
+  const scale = magnitude > 1 ? 1 / magnitude : 1;
+  return { x: x * scale, y: y * scale };
+}
+
 interface AdvisorInvite {
   id: string;
   label: string;
@@ -31,12 +41,14 @@ interface AdvisorInvite {
 
 interface AdvisorSchoolRegistration {
   id: string;
+  source: "school" | "tutti";
   school_name: string;
   club_name: string;
   applicant_name: string;
   applicant_role: string;
   applicant_email: string;
   advisor_email: string;
+  tutti_admin_email: string | null;
   activity_memo: string;
   status: "pending" | "approved" | "rejected";
   notification_status: "not_sent" | "pending" | "sent" | "failed";
@@ -292,6 +304,7 @@ function JoinScreen({ onJoin }: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showSchoolRegistration, setShowSchoolRegistration] = useState(false);
+  const [showTuttiRegistration, setShowTuttiRegistration] = useState(false);
   const avatarId = gender ? getAvatarIdForProfile(part, gender) : null;
 
   async function submitRegistration(event: FormEvent) {
@@ -417,9 +430,13 @@ function JoinScreen({ onJoin }: {
       {mode === "register" && <div className="school-application">
         <button type="button" onClick={() => setShowSchoolRegistration(true)}>新規学校登録申請を開く</button>
       </div>}
+      <div className="school-application">
+        <button type="button" onClick={() => setShowTuttiRegistration(true)}>🎵 Tuttiを利用して登録申請する</button>
+      </div>
       <p className="fine-print">本名やSNSアカウントなど、個人情報は入力しないでください。</p>
     </section>
     {showSchoolRegistration && <SchoolRegistrationDialog onClose={() => setShowSchoolRegistration(false)} />}
+    {showTuttiRegistration && <TuttiRegistrationDialog onClose={() => setShowTuttiRegistration(false)} />}
   </main>;
 }
 
@@ -513,6 +530,83 @@ function SchoolRegistrationDialog({ onClose }: { onClose: () => void }) {
   </dialog>;
 }
 
+function TuttiRegistrationDialog({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [schoolName, setSchoolName] = useState("");
+  const [clubName, setClubName] = useState("");
+  const [tuttiAdminEmail, setTuttiAdminEmail] = useState("");
+  const [activityMemo, setActivityMemo] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+    return () => dialog?.close();
+  }, []);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/school-registration", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: "tutti", schoolName, clubName, tuttiAdminEmail, activityMemo })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "申請を送信できませんでした。");
+      setSubmitted(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "申請を送信できませんでした。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <dialog
+    ref={dialogRef}
+    className="school-registration-dialog"
+    aria-labelledby="tutti-registration-title"
+    onCancel={(event) => {
+      event.preventDefault();
+      onClose();
+    }}
+  >
+    <div className="application-window">
+      <header className="application-header">
+        <div>
+          <span className="section-label">TUTTI REGISTRATION</span>
+          <h2 id="tutti-registration-title">Tuttiを利用して登録申請</h2>
+        </div>
+        <button className="application-close" type="button" onClick={onClose} aria-label="申請フォームを閉じる">×</button>
+      </header>
+      {submitted ? <div className="application-success" role="status">
+        <span className="success-icon" aria-hidden="true">✓</span>
+        <h3>申請を運営へ届けました</h3>
+        <p>運営がDiscordとSupabaseで確認し、承認後にTutti管理者メールへ合言葉設定URLを送信します。</p>
+        <button className="primary-button application-submit" type="button" onClick={onClose}>閉じる</button>
+      </div> : <>
+        <p className="application-intro">学校と部活名、Tutti管理者として登録済みのメールアドレスを入力してください。</p>
+        <form className="application-form" onSubmit={submit}>
+          <label>学校名<input required maxLength={100} value={schoolName} onChange={(event) => setSchoolName(event.target.value)} autoComplete="organization" /></label>
+          <label>部活名<input required maxLength={80} value={clubName} onChange={(event) => setClubName(event.target.value)} /></label>
+          <label>Tutti管理者登録メールアドレス<input required type="email" maxLength={254} value={tuttiAdminEmail} onChange={(event) => setTuttiAdminEmail(event.target.value)} autoComplete="email" /></label>
+          <label>備考 <span className="optional">（任意・1000文字まで）</span>
+            <textarea maxLength={1000} value={activityMemo} onChange={(event) => setActivityMemo(event.target.value)} rows={3} />
+          </label>
+          {error && <p className="error" role="alert">{error}</p>}
+          <button className="primary-button application-submit" disabled={busy}>
+            {busy ? "運営へ送信中…" : "登録申請を送信する"}
+          </button>
+        </form>
+      </>}
+    </div>
+  </dialog>;
+}
+
 function CafeCanvas({ position, tables, boards, user, players, sittingTableId, moving, facing, onTableClick, onViewBoard }: {
   position: Position;
   tables: CafeTable[];
@@ -563,7 +657,7 @@ function CafeCanvas({ position, tables, boards, user, players, sittingTableId, m
       y: (event.clientY - rect.top) * canvas.height / rect.height
     };
     const boardPoint = localPoint;
-    if (isBoardHit(boardPoint)) {
+    if (isBoardHit(boardPoint) && Math.hypot((position.x - 83) * 1.1, position.y - 14) < 12) {
       onViewBoard();
       return;
     }
@@ -944,12 +1038,16 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
     setError("");
     setNotice("");
     try {
-      await request(
+      const result = await request<{ setupUrl?: string; emailStatus?: "sent" | "failed" | "not_configured" }>(
         `/api/advisor/school-registrations/${registration.id}/${decision}`,
         token,
         { method: "POST", body: JSON.stringify({}) }
       );
-      setNotice(decision === "approve" ? "申請を承認し、登録用URLを送信しました。" : "申請を却下しました。");
+      setNotice(decision === "reject"
+        ? "申請を却下しました。"
+        : result.emailStatus === "sent"
+          ? "申請を承認し、登録先メールアドレスへ設定URLを送信しました。"
+          : `申請を承認しました。登録用URLを手動で共有してください: ${result.setupUrl || "URLを取得できませんでした"}`);
       await refresh();
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "申請を処理できませんでした。";
@@ -977,12 +1075,16 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
         : registration.status === "rejected" ? "却下" : "承認済み";
       const notification = registration.notification_status === "sent"
         ? "登録用URL送信済み"
-        : registration.notification_status === "failed" ? "登録用URL送信失敗・再送不可"
+        : registration.notification_status === "failed" ? "登録用URLはDiscordで手動共有可能"
           : registration.notification_status === "pending" ? "登録用URL送信中" : "";
       return <article className="report-item" key={registration.id}>
-        <b>{registration.school_name} · {registration.club_name}</b>
-        <span>{registration.applicant_name}（{registration.applicant_role}）</span>
-        <span>申請者: {registration.applicant_email} · 顧問: {registration.advisor_email}</span>
+        <b>{registration.source === "tutti" ? "Tutti連携" : "学校登録"} · {registration.school_name} · {registration.club_name}</b>
+        {registration.source === "tutti"
+          ? <span>Tutti管理者メール: {registration.tutti_admin_email}</span>
+          : <>
+              <span>{registration.applicant_name}（{registration.applicant_role}）</span>
+              <span>申請者: {registration.applicant_email} · 顧問: {registration.advisor_email}</span>
+            </>}
         {registration.activity_memo && <span>{registration.activity_memo}</span>}
         <small>{new Date(registration.submitted_at).toLocaleString("ja-JP")} · {status}{notification ? ` · ${notification}` : ""}</small>
         {canApprove && <button className="primary-button" type="button" disabled={processingRegistrationId !== null} onClick={() => void decideSchoolRegistration(registration, "approve")}>
@@ -1043,21 +1145,24 @@ function AdvisorScreen({ token, schoolName }: { token: string; schoolName: strin
 }
 
 export default function App() {
-  if (window.location.pathname.replace(/\/$/u, "") === "/setup") {
-    return <SchoolSetupPage />;
+  const setupPath = window.location.pathname.replace(/\/$/u, "");
+  if (setupPath === "/setup" || setupPath === "/setup-passphrase") {
+    return <SchoolSetupPage tuttiSetup={setupPath === "/setup-passphrase"} />;
   }
   return <MattiApp />;
 }
 
-function SchoolSetupPage() {
+function SchoolSetupPage({ tuttiSetup }: { tuttiSetup: boolean }) {
   const [link] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     return {
-      token: params.get("token") || "",
+      token: params.get("setupToken") || params.get("token") || "",
       challengeId: params.get("challenge") || "",
       manage: params.get("manage") === "1"
     };
   });
+  const [setupInfo, setSetupInfo] = useState<{ schoolName: string; clubName: string } | null>(null);
+  const [setupInfoError, setSetupInfoError] = useState("");
   const [managementAction, setManagementAction] = useState<"rotate" | "change_passphrase">("rotate");
   const [schoolName, setSchoolName] = useState("");
   const [email, setEmail] = useState("");
@@ -1067,17 +1172,38 @@ function SchoolSetupPage() {
   const [expiresInDays, setExpiresInDays] = useState(90);
   const [confirmedRotation, setConfirmedRotation] = useState(false);
   const [inviteCode, setInviteCode] = useState("");
+  const [completedPassphrase, setCompletedPassphrase] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
-    if (link.token) window.history.replaceState(null, "", "/setup");
-  }, [link.token]);
+    if (link.token) window.history.replaceState(null, "", tuttiSetup ? "/setup-passphrase" : "/setup");
+  }, [link.token, tuttiSetup]);
 
-  const isInitialSetup = Boolean(link.token && !link.manage);
+  useEffect(() => {
+    if (!tuttiSetup || !link.token || link.manage) return;
+    let active = true;
+    void fetch("/api/school-setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operation: "inspect", setupToken: link.token, challengeId: link.challengeId || undefined })
+    }).then(async (response) => {
+      const result = await response.json() as { schoolName?: string; clubName?: string; source?: string; error?: string };
+      if (!response.ok || result.source !== "tutti" || !result.schoolName || !result.clubName) {
+        throw new Error(result.error || "専用URLは無効か、期限切れ、または使用済みです。");
+      }
+      if (active) setSetupInfo({ schoolName: result.schoolName, clubName: result.clubName });
+    }).catch((reason: unknown) => {
+      if (active) setSetupInfoError(reason instanceof Error ? reason.message : "申請内容を確認できませんでした。");
+    });
+    return () => { active = false; };
+  }, [link.challengeId, link.token, tuttiSetup]);
+
+  const isInitialSetup = Boolean(link.token && !link.manage && !tuttiSetup);
+  const isTuttiInitialSetup = Boolean(tuttiSetup && link.token && !link.manage);
   const isManagementLink = Boolean(link.token && link.manage);
-  const needsPassphrase = isInitialSetup || (isManagementLink && managementAction !== "rotate");
+  const needsPassphrase = isInitialSetup || isTuttiInitialSetup || (isManagementLink && managementAction !== "rotate");
   const needsInvite = isInitialSetup || (isManagementLink && managementAction !== "change_passphrase");
 
   async function submit(event: FormEvent) {
@@ -1088,7 +1214,15 @@ function SchoolSetupPage() {
     setInviteCode("");
     setCopied(false);
     try {
-      const body = isInitialSetup
+      const body = isTuttiInitialSetup
+        ? {
+            setupToken: link.token,
+            challengeId: link.challengeId || undefined,
+            tuttiSetup: true,
+            passphrase,
+            passphraseConfirm
+          }
+        : isInitialSetup
         ? {
             setupToken: link.token,
             challengeId: link.challengeId || undefined,
@@ -1118,6 +1252,7 @@ function SchoolSetupPage() {
       const result = await response.json() as {
         ok?: boolean;
         schoolName?: string;
+        clubName?: string;
         inviteCode?: string;
         message?: string;
         error?: string;
@@ -1125,13 +1260,16 @@ function SchoolSetupPage() {
       if (!response.ok) throw new Error(result.error || "学校設定を完了できませんでした。");
       if (result.inviteCode) {
         setInviteCode(result.inviteCode);
-        setMessage(`${result.schoolName || schoolName || "学校"} の招待コードを発行しました。`);
+        setCompletedPassphrase(tuttiSetup ? passphrase : "");
+        setMessage(tuttiSetup
+          ? `${result.schoolName}・${result.clubName} のTutti登録が完了しました。`
+          : `${result.schoolName || schoolName || "学校"} の招待コードを発行しました。`);
       } else {
         setMessage(result.message || (managementAction === "change_passphrase"
           ? "学校の合言葉を変更しました。"
           : "登録情報が一致する場合、メールに管理用リンクを送信しました。"));
       }
-      setPassphrase("");
+      if (!tuttiSetup) setPassphrase("");
       setPassphraseConfirm("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "学校設定を完了できませんでした。");
@@ -1154,19 +1292,32 @@ function SchoolSetupPage() {
       <div className="join-card-header">
         <div className="brand-mark" aria-hidden="true">M</div>
         <p className="eyebrow">MATTI SCHOOL ACCESS</p>
-        <h1 id="school-setup-title">{isInitialSetup ? "学校の部室を準備する" : "学校設定・招待コード管理"}</h1>
-        <p className="muted">{isInitialSetup ? "学校の合言葉を設定して、部員用コードを発行します。" : "学校の合言葉と部員用コードを管理します。"}</p>
+        <h1 id="school-setup-title">{isTuttiInitialSetup ? "Tuttiの部室を準備する" : isInitialSetup ? "学校の部室を準備する" : "学校設定・招待コード管理"}</h1>
+        <p className="muted">{isTuttiInitialSetup ? "組織の合言葉を設定して、Tutti専用招待コードを発行します。" : isInitialSetup ? "学校の合言葉を設定して、部員用コードを発行します。" : "学校の合言葉と部員用コードを管理します。"}</p>
       </div>
 
       {inviteCode ? <div className="school-code-result" role="status">
-        <h2>招待コード</h2>
+        <h2>{tuttiSetup ? "Tutti専用招待コード" : "招待コード"}</h2>
         <p>{message}</p>
         <output className="school-invite-code">{inviteCode}</output>
+        {tuttiSetup && <div className="tutti-credentials">
+          <strong>設定した組織の合言葉</strong>
+          <output>{completedPassphrase}</output>
+          <p>部員には招待コードと合言葉を共有してください。</p>
+        </div>}
         <button className="primary-button full-width" type="button" onClick={() => void copyInviteCode()}>
           {copied ? "コピーしました" : "招待コードをコピー"}
         </button>
+        {tuttiSetup && <p className="school-setup-note">部員はMattiの「新規登録」で招待コードと合言葉を入力し、プロフィールを作成して入室します。</p>}
         <p className="fine-print">このコードはこの画面でのみ表示されます。安全な方法で部員に共有してください。</p>
-      </div> : <form onSubmit={submit}>
+      </div> : tuttiSetup && (!link.token || setupInfoError) ? <p className="error" role="alert">
+        {setupInfoError || "合言葉設定専用URLにトークンがありません。運営者に再発行を依頼してください。"}
+      </p> : <form onSubmit={submit}>
+        {isTuttiInitialSetup && <div className="tutti-setup-school" role="status">
+          {setupInfo
+            ? <><b>登録申請</b><span>{setupInfo.schoolName} ・ {setupInfo.clubName}</span></>
+            : <span>申請内容を確認しています…</span>}
+        </div>}
         {isManagementLink ? <>
           <label>操作<select value={managementAction} onChange={(event) => {
             setManagementAction(event.target.value as typeof managementAction);
@@ -1180,14 +1331,14 @@ function SchoolSetupPage() {
             <input required type="checkbox" checked={confirmedRotation} onChange={(event) => setConfirmedRotation(event.target.checked)} />
             現在の招待コードが直ちに無効になることを確認しました
           </label>}
-        </> : isInitialSetup ? <p className="school-setup-note">この専用リンクは1回のみ有効です。設定後、登録メールへの認証リンクから再発行や合言葉変更ができます。</p> : <>
+        </> : isTuttiInitialSetup ? <p className="school-setup-note">この専用URLは一度だけ使用できます。設定完了と同時に無効になります。</p> : isInitialSetup ? <p className="school-setup-note">この専用リンクは1回のみ有効です。設定後、登録メールへの認証リンクから再発行や合言葉変更ができます。</p> : <>
           <label>学校名<input required maxLength={100} value={schoolName} onChange={(event) => setSchoolName(event.target.value)} autoComplete="organization" /></label>
           <label>登録メールアドレス<input required type="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" /></label>
           <p className="school-setup-note">登録情報が一致すると、申請時のメールアドレスにワンタイムURLを送信します。再発行すると以前の招待コードはすぐに無効になります。</p>
         </>}
 
         {needsPassphrase && <>
-          <label>学校の合言葉<input required type="password" minLength={16} maxLength={256} value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="new-password" placeholder="16文字以上" /></label>
+          <label>{isTuttiInitialSetup ? "組織の合言葉（部内合言葉）" : "学校の合言葉"}<input required type="password" minLength={16} maxLength={256} value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="new-password" placeholder="16文字以上" /></label>
           <label>合言葉（確認）<input required type="password" minLength={16} maxLength={256} value={passphraseConfirm} onChange={(event) => setPassphraseConfirm(event.target.value)} autoComplete="new-password" /></label>
         </>}
 
@@ -1197,8 +1348,10 @@ function SchoolSetupPage() {
         </div>}
         {error && <p className="error" role="alert">{error}</p>}
         {message && <p className="school-setup-success" role="status">{message}</p>}
-        <button className="primary-button full-width" disabled={busy}>
-          {busy ? "処理しています…" : isInitialSetup
+        <button className="primary-button full-width" disabled={busy || (isTuttiInitialSetup && !setupInfo)}>
+          {busy ? "処理しています…" : isTuttiInitialSetup
+            ? "合言葉を設定してTutti招待コードを発行"
+            : isInitialSetup
             ? "合言葉を設定して招待コードを発行"
             : isManagementLink
               ? managementAction === "change_passphrase" ? "合言葉を変更" : "旧コードを無効化して再発行"
@@ -1402,10 +1555,7 @@ function MattiApp() {
 
   function updateDirection(event: PointerEvent<HTMLButtonElement>) {
     event.currentTarget.setPointerCapture(event.pointerId);
-    const rect = event.currentTarget.getBoundingClientRect();
-    const dx = (event.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
-    const dy = (event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
-    setJoystick({ x: Math.max(-1, Math.min(1, dx)), y: Math.max(-1, Math.min(1, dy)) });
+    setJoystick(getJoystickDirection(event));
     setWalkTarget(null);
     const sittingTable = room?.tables.find((table) => table.id === sittingTableId);
     if (sittingTable) setPosition(getTableExitPosition(position, sittingTable, room?.tables));
@@ -1446,9 +1596,15 @@ function MattiApp() {
   const currentTable = selectedTable;
   const nearbyTable = room?.tables.find((table) => isNearTableSeat(position, table)) || null;
   const nearBoard = Math.hypot((position.x - 83) * 1.1, position.y - 14) < 12;
-  return <main className="app-shell">
+  const contextAction = room?.open
+    ? nearbyTable && sittingTableId !== nearbyTable.id
+      ? { kind: "table" as const, table: nearbyTable }
+      : nearBoard && !nearbyTable
+        ? { kind: "board" as const }
+        : null
+    : null;
+  return <main className={`app-shell${screen === "cafe" ? " cafe-fullscreen" : ""}`}>
     <div className="watermark" aria-hidden="true">{Array.from({ length: 10 }, (_, index) => <span key={index}>{user.schoolName}　{user.id}</span>)}</div>
-    <div className="orientation-overlay" role="status"><span aria-hidden="true">▱</span><strong>画面を横向きにしてください</strong><small>横画面にすると、部室を広く楽しめます</small></div>
     <header className="topbar">
       <a className="wordmark" onClick={() => navigate("cafe")}><span className="mini-logo">M</span> Matti <small>CHIBA ROOM</small></a>
       <nav className="top-nav">
@@ -1465,7 +1621,11 @@ function MattiApp() {
 
     {screen === "cafe" && <div className="cafe-layout">
       <div className="cafe-stage">
-        <div className="room-caption"><span className="eyebrow">RETRO MUSIC TAVERN</span><h1>千葉の間</h1><p>{room?.open ? "営業中 · 音楽好きとゆるくつながろう" : "ただいま閉店中 · 水曜・土曜 20:30〜21:30"}</p></div>
+        <div className="room-status-badge">千葉の間（{room?.open ? "営業中" : "閉店中"}）</div>
+        <div className="room-quick-actions">
+          <button type="button" className="room-icon-button" aria-label="🎵 名刺" title="名刺" onClick={() => navigate("cards")}>🎵</button>
+          <button type="button" className="room-icon-button" aria-label="🚪 退室" title="退室" onClick={leave}>🚪</button>
+        </div>
         {room?.closedByAdmin && <div className="closed-overlay">運営の判断で一時閉室しています</div>}
         <CafeCanvas position={position} tables={room?.tables || []} boards={room?.boards || []} user={user} players={Object.values(players).filter((player) => player.id !== user.id)} sittingTableId={sittingTableId} moving={isMoving} facing={facing} onViewBoard={() => navigate("board")} onTableClick={(table) => {
           if (room?.open) setSelectedId(table.id);
@@ -1474,32 +1634,22 @@ function MattiApp() {
           className="joystick"
           onPointerDown={updateDirection}
           onPointerMove={(event) => {
-            if (!event.buttons) return;
-            const rect = event.currentTarget.getBoundingClientRect();
-            setJoystick({
-              x: Math.max(-1, Math.min(1, (event.clientX - rect.left - rect.width / 2) / (rect.width / 2))),
-              y: Math.max(-1, Math.min(1, (event.clientY - rect.top - rect.height / 2) / (rect.height / 2)))
-            });
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            setJoystick(getJoystickDirection(event));
           }}
           onPointerUp={stopMoving} onPointerCancel={stopMoving} onLostPointerCapture={stopMoving}
           aria-label="移動ジョイスティック"><span style={{ transform: `translate(${joystick.x * 20}px, ${joystick.y * 20}px)` }} /></button>}
         <div className="move-hint">WASD / 矢印キー で移動</div>
-        <div className="mobile-action-dock">
-          <button type="button" disabled={!nearbyTable && !sittingTableId} onClick={() => {
-            const table = sittingTableId ? currentTable : nearbyTable;
-            if (!table) return;
-            if (sittingTableId === table.id) leaveTable();
-            else sitAtTable(table);
-          }}><span aria-hidden="true">🪑</span><small>{currentTable && sittingTableId === currentTable.id ? "席を立つ" : "調べる / 座る"}</small></button>
-          <button type="button" disabled={!nearbyTable && !sittingTableId} onClick={() => {
-            const table = sittingTableId ? currentTable : nearbyTable;
-            if (table) sitAtTable(table);
-          }}><span aria-hidden="true">◆</span><small>2択アンケート</small></button>
-          <button type="button" onClick={() => navigate("board")}><span aria-hidden="true">▤</span><small>黒板</small></button>
-          <button type="button" onClick={() => navigate("cards")}><span aria-hidden="true">♬</span><small>名刺</small></button>
-        </div>
-        {nearBoard && room?.open && <button className="nearby-prompt board-prompt" onClick={() => navigate("board")}>掲示板を見る</button>}
-        {nearbyTable && room?.open && sittingTableId !== nearbyTable.id && <button className="nearby-prompt seat-prompt" onClick={() => sitAtTable(nearbyTable)}>💬 このテーブルの椅子に座る</button>}
+        <button
+          type="button"
+          className={`context-action${contextAction ? " is-visible" : ""}`}
+          aria-hidden={!contextAction}
+          tabIndex={contextAction ? 0 : -1}
+          onClick={() => {
+            if (contextAction?.kind === "table") sitAtTable(contextAction.table);
+            else if (contextAction?.kind === "board") navigate("board");
+          }}
+        >{contextAction?.kind === "table" ? "💬 椅子に座る（会話・2択）" : "📋 対バン黒板を見る"}</button>
         {currentTable && sittingTableId === currentTable.id && room?.open && <ChatPanel table={currentTable} messages={messages[currentTable.id] || []} user={user} token={token} socket={socket.current} onMessageSent={appendMessage} onHistoryLoaded={replaceHistory} onTopicUpdated={updateRoomTopic} refresh={() => void request<RoomState>("/api/state", token).then(setRoom)} onClose={leaveTable} />}
       </div>
       <aside className="side-rail">

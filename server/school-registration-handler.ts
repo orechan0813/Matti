@@ -1,6 +1,7 @@
 import { persistSchoolRegistration } from "./supabase.ts";
 
 export interface SchoolRegistration {
+  source: "school" | "tutti";
   schoolName: string;
   clubName: string;
   applicantName: string;
@@ -8,6 +9,7 @@ export interface SchoolRegistration {
   email: string;
   advisorEmail: string;
   activityMemo: string;
+  tuttiAdminEmail?: string;
 }
 
 function cleanRequired(value: unknown, maxLength: number): string | null {
@@ -20,15 +22,39 @@ function cleanRequired(value: unknown, maxLength: number): string | null {
 export function parseSchoolRegistration(input: unknown): SchoolRegistration | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const data = input as Record<string, unknown>;
+  const source = data.source === undefined ? "school" : data.source;
   const schoolName = cleanRequired(data.schoolName, 100);
   const clubName = cleanRequired(data.clubName, 80);
+  const activityMemo = data.activityMemo === undefined
+    ? ""
+    : typeof data.activityMemo === "string" ? data.activityMemo.trim() : null;
+
+  if (source === "tutti") {
+    const tuttiAdminEmail = cleanRequired(data.tuttiAdminEmail, 254);
+    if (!schoolName || !clubName || !tuttiAdminEmail
+      || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(tuttiAdminEmail)
+      || activityMemo === null || activityMemo.length > 1000
+      || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(activityMemo)) {
+      return null;
+    }
+    return {
+      source,
+      schoolName,
+      clubName,
+      applicantName: "Tutti管理者",
+      applicantRole: "Tutti管理者",
+      email: tuttiAdminEmail,
+      advisorEmail: tuttiAdminEmail,
+      activityMemo,
+      tuttiAdminEmail
+    };
+  }
+  if (source !== "school") return null;
+
   const applicantName = cleanRequired(data.applicantName, 80);
   const applicantRole = cleanRequired(data.applicantRole, 40);
   const email = cleanRequired(data.email, 254);
   const advisorEmail = cleanRequired(data.advisorEmail, 254);
-  const activityMemo = data.activityMemo === undefined
-    ? ""
-    : typeof data.activityMemo === "string" ? data.activityMemo.trim() : null;
 
   if (!schoolName || !clubName || !applicantName || !applicantRole || !email
     || !advisorEmail
@@ -39,7 +65,7 @@ export function parseSchoolRegistration(input: unknown): SchoolRegistration | nu
     return null;
   }
 
-  return { schoolName, clubName, applicantName, applicantRole, email, advisorEmail, activityMemo };
+  return { source, schoolName, clubName, applicantName, applicantRole, email, advisorEmail, activityMemo };
 }
 
 function escapeDiscordMarkdown(value: string): string {
@@ -60,12 +86,17 @@ export function createSchoolRegistrationWebhookBody(application: SchoolRegistrat
       title: "新規学校登録申請",
       color: 0xc2945a,
       fields: [
+        { name: "申請種別", value: application.source === "tutti" ? "Tutti連携" : "学校登録", inline: true },
         { name: "学校名", value: escapeDiscordMarkdown(application.schoolName), inline: true },
         { name: "部活名", value: escapeDiscordMarkdown(application.clubName), inline: true },
-        { name: "申請者", value: escapeDiscordMarkdown(application.applicantName), inline: true },
-        { name: "役職", value: escapeDiscordMarkdown(application.applicantRole), inline: true },
-        { name: "連絡用メール", value: escapeDiscordMarkdown(application.email), inline: true },
-        { name: "顧問メール", value: escapeDiscordMarkdown(application.advisorEmail), inline: true },
+        ...(application.source === "tutti"
+          ? [{ name: "Tutti管理者メール", value: escapeDiscordMarkdown(application.tuttiAdminEmail || application.email), inline: true }]
+          : [
+              { name: "申請者", value: escapeDiscordMarkdown(application.applicantName), inline: true },
+              { name: "役職", value: escapeDiscordMarkdown(application.applicantRole), inline: true },
+              { name: "連絡用メール", value: escapeDiscordMarkdown(application.email), inline: true },
+              { name: "顧問メール", value: escapeDiscordMarkdown(application.advisorEmail), inline: true }
+            ]),
         {
           name: "活動状況・補足メモ",
           value: truncateDiscordField(escapeDiscordMarkdown(application.activityMemo || "記載なし"), 1024),
@@ -84,12 +115,20 @@ export function createSchoolRegistrationBotMessage(application: SchoolRegistrati
     ...body,
     components: [{
       type: 1,
-      components: [{
-        type: 2,
-        style: 3,
-        label: "承認してURLを送る",
-        custom_id: `school-approve:${registrationId}`
-      }]
+      components: [
+        {
+          type: 2,
+          style: 3,
+          label: "✅ 承認して合言葉設定URLを発行",
+          custom_id: `school-approve:${registrationId}`
+        },
+        {
+          type: 2,
+          style: 4,
+          label: "❌ 却下する",
+          custom_id: `school-reject:${registrationId}`
+        }
+      ]
     }]
   };
 }

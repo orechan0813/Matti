@@ -4,6 +4,10 @@
     {
       "source": "/setup",
       "destination": "/index.html"
+    },
+    {
+      "source": "/setup-passphrase",
+      "destination": "/index.html"
     }
   ]
 }

@@ -22,6 +22,7 @@ const validApplication = {
 test("school registration validates required fields and normalizes whitespace", () => {
   assert.deepEqual(parseSchoolRegistration(validApplication), {
     ...validApplication,
+    source: "school",
     schoolName: "桜高校"
   });
   assert.equal(parseSchoolRegistration({ ...validApplication, applicantRole: " " }), null);
@@ -36,6 +37,28 @@ test("school registration rejects oversized fields and invalid optional memo val
   assert.equal(parseSchoolRegistration({ ...validApplication, applicantName: "name\nother" }), null);
 });
 
+test("Tutti school applications validate and retain the manager email separately", () => {
+  const application = parseSchoolRegistration({
+    source: "tutti",
+    schoolName: " 桜高校 ",
+    clubName: " 軽音楽部 ",
+    tuttiAdminEmail: " admin@example.jp ",
+    activityMemo: "確認事項"
+  });
+  assert.deepEqual(application, {
+    source: "tutti",
+    schoolName: "桜高校",
+    clubName: "軽音楽部",
+    applicantName: "Tutti管理者",
+    applicantRole: "Tutti管理者",
+    email: "admin@example.jp",
+    advisorEmail: "admin@example.jp",
+    activityMemo: "確認事項",
+    tuttiAdminEmail: "admin@example.jp"
+  });
+  assert.equal(parseSchoolRegistration({ source: "tutti", schoolName: "桜高校", clubName: "軽音楽部", tuttiAdminEmail: "bad" }), null);
+});
+
 test("Discord notification formats every field and disables mentions", () => {
   const application = parseSchoolRegistration({
     ...validApplication,
@@ -45,16 +68,30 @@ test("Discord notification formats every field and disables mentions", () => {
   assert.ok(application);
   const payload = createSchoolRegistrationWebhookBody(application);
   assert.deepEqual(payload.allowed_mentions, { parse: [] });
-  assert.equal(payload.embeds[0].fields.length, 7);
-  assert.equal(payload.embeds[0].fields[0].value, "軽音\\_\\*部\\* @everyone");
-  assert.match(payload.embeds[0].fields[6].value, /次回ライブ予定/u);
+  assert.equal(payload.embeds[0].fields.length, 8);
+  assert.equal(payload.embeds[0].fields[1].value, "軽音\\_\\*部\\* @everyone");
+  assert.match(payload.embeds[0].fields[7].value, /次回ライブ予定/u);
   const botMessage = createSchoolRegistrationBotMessage(application, "12345678-1234-4234-8234-123456789012");
   assert.equal(botMessage.components[0].components[0].custom_id, "school-approve:12345678-1234-4234-8234-123456789012");
+  assert.equal(botMessage.components[0].components[1].custom_id, "school-reject:12345678-1234-4234-8234-123456789012");
   const longMemo = createSchoolRegistrationWebhookBody({
     ...application,
     activityMemo: "*".repeat(1000)
-  }).embeds[0].fields[6].value;
+  }).embeds[0].fields[7].value;
   assert.ok(Array.from(longMemo).length <= 1024);
+});
+
+test("Tutti Discord notification includes only its dedicated administrator contact", () => {
+  const application = parseSchoolRegistration({
+    source: "tutti",
+    schoolName: "桜高校",
+    clubName: "軽音楽部",
+    tuttiAdminEmail: "admin@example.jp"
+  });
+  assert.ok(application);
+  const fields = createSchoolRegistrationWebhookBody(application).embeds[0].fields;
+  assert.deepEqual(fields.map((field) => field.name), ["申請種別", "学校名", "部活名", "Tutti管理者メール", "活動状況・補足メモ"]);
+  assert.equal(fields[3].value, "admin@example.jp");
 });
 
 test("Discord Bot API posts a button with the saved registration ID", async () => {
@@ -149,7 +186,7 @@ test("Vercel API persists valid submissions even when Discord notification is no
       notifyDiscord: async () => { throw new Error("notification should not be called"); }
     });
     assert.equal(validResponse.statusCode, 201);
-    assert.deepEqual(persistedApplication, { ...validApplication, schoolName: "桜高校" });
+    assert.deepEqual(persistedApplication, { ...validApplication, source: "school", schoolName: "桜高校" });
   } finally {
     if (previousToken === undefined) delete process.env.DISCORD_BOT_TOKEN;
     else process.env.DISCORD_BOT_TOKEN = previousToken;
@@ -189,6 +226,46 @@ test("Vercel API keeps a persisted application accepted when Discord delivery fa
       notifyDiscord: async (_application, registrationId) => {
         notifiedRegistrationId = registrationId;
         return false;
+      }
+    });
+
+    test("Vercel API persists and notifies a Tutti application with its source and registered admin email", async () => {
+      const previousToken = process.env.DISCORD_BOT_TOKEN;
+      const previousChannel = process.env.DISCORD_CHANNEL_ID;
+      process.env.DISCORD_BOT_TOKEN = "bot-token";
+      process.env.DISCORD_CHANNEL_ID = "channel-id";
+      try {
+        const response = new MockApiResponse();
+        let persistedSource = "";
+        let notifiedEmail = "";
+        await schoolRegistrationHandler({
+          method: "POST",
+          headers: { host: "matti-silk.vercel.app", origin: "https://matti-silk.vercel.app" },
+          body: {
+            source: "tutti",
+            schoolName: "桜高校",
+            clubName: "軽音楽部",
+            tuttiAdminEmail: "tutti-admin@example.jp"
+          }
+        }, response, {
+          persist: async (application) => {
+            persistedSource = application.source;
+            notifiedEmail = application.tuttiAdminEmail || "";
+            return "tutti-registration-id";
+          },
+          notifyDiscord: async (application) => {
+            assert.equal(application.source, "tutti");
+            return true;
+          }
+        });
+        assert.equal(response.statusCode, 201);
+        assert.equal(persistedSource, "tutti");
+        assert.equal(notifiedEmail, "tutti-admin@example.jp");
+      } finally {
+        if (previousToken === undefined) delete process.env.DISCORD_BOT_TOKEN;
+        else process.env.DISCORD_BOT_TOKEN = previousToken;
+        if (previousChannel === undefined) delete process.env.DISCORD_CHANNEL_ID;
+        else process.env.DISCORD_CHANNEL_ID = previousChannel;
       }
     });
     assert.equal(persisted, true);

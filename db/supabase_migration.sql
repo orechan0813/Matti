@@ -181,12 +181,15 @@ CREATE INDEX IF NOT EXISTS matti_room_overrides_expires_at_idx
 
 CREATE TABLE IF NOT EXISTS public.matti_school_registrations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  source TEXT NOT NULL DEFAULT 'school'
+    CHECK (source IN ('school', 'tutti')),
   school_name TEXT NOT NULL CHECK (char_length(school_name) <= 100),
   club_name TEXT NOT NULL CHECK (char_length(club_name) <= 80),
   applicant_name TEXT NOT NULL CHECK (char_length(applicant_name) <= 80),
   applicant_role TEXT NOT NULL CHECK (char_length(applicant_role) <= 40),
   applicant_email TEXT NOT NULL CHECK (char_length(applicant_email) <= 254),
   advisor_email TEXT NOT NULL CHECK (char_length(advisor_email) <= 254),
+  tutti_admin_email TEXT CHECK (tutti_admin_email IS NULL OR char_length(tutti_admin_email) <= 254),
   activity_memo TEXT NOT NULL DEFAULT '' CHECK (char_length(activity_memo) <= 1000),
   status TEXT NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending', 'approved', 'rejected')),
@@ -197,6 +200,28 @@ CREATE TABLE IF NOT EXISTS public.matti_school_registrations (
   decided_by TEXT REFERENCES public.matti_profiles(user_id) ON DELETE SET NULL,
   invite_code_id UUID REFERENCES public.matti_invite_codes(id) ON DELETE SET NULL
 );
+
+ALTER TABLE public.matti_school_registrations
+  ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'school'
+    CHECK (source IN ('school', 'tutti')),
+  ADD COLUMN IF NOT EXISTS tutti_admin_email TEXT;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.matti_school_registrations'::regclass
+      AND conname = 'matti_school_registrations_tutti_email_check'
+  ) THEN
+    ALTER TABLE public.matti_school_registrations
+      ADD CONSTRAINT matti_school_registrations_tutti_email_check
+      CHECK (
+        (source = 'tutti' AND tutti_admin_email IS NOT NULL AND char_length(tutti_admin_email) <= 254)
+        OR (source = 'school' AND tutti_admin_email IS NULL)
+      );
+  END IF;
+END;
+$$;
 
 CREATE INDEX IF NOT EXISTS matti_school_registrations_status_submitted_idx
   ON public.matti_school_registrations(status, submitted_at DESC);
@@ -293,10 +318,13 @@ CREATE FUNCTION public.matti_claim_school_registration(
 RETURNS TABLE (
   setup_token_id UUID,
   registration_id UUID,
+  source TEXT,
   school_name TEXT,
+  club_name TEXT,
   applicant_name TEXT,
   applicant_email TEXT,
-  advisor_email TEXT
+  advisor_email TEXT,
+  tutti_admin_email TEXT
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -336,8 +364,9 @@ BEGIN
   WHERE application.id = p_registration_id;
 
   RETURN QUERY
-  SELECT p_setup_token_id, registration.id, registration.school_name, registration.applicant_name,
-         registration.applicant_email, registration.advisor_email;
+  SELECT p_setup_token_id, registration.id, registration.source, registration.school_name,
+         registration.club_name, registration.applicant_name, registration.applicant_email,
+         registration.advisor_email, registration.tutti_admin_email;
 END;
 $$;
 
@@ -347,6 +376,30 @@ DROP FUNCTION IF EXISTS public.matti_complete_school_setup(
 DROP FUNCTION IF EXISTS public.matti_complete_school_setup(
   UUID, TEXT, TEXT, TEXT, TEXT, INTEGER, TIMESTAMPTZ
 );
+
+DROP FUNCTION IF EXISTS public.matti_get_school_setup_info(UUID, TEXT);
+
+CREATE FUNCTION public.matti_get_school_setup_info(
+  p_challenge_id UUID,
+  p_token_hash TEXT
+)
+RETURNS TABLE (school_name TEXT, club_name TEXT, source TEXT)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  SELECT application.school_name, application.club_name, application.source
+  FROM public.matti_school_setup_tokens AS setup_token
+  JOIN public.matti_school_registrations AS application
+    ON application.id = setup_token.registration_id
+  WHERE setup_token.id = p_challenge_id
+    AND setup_token.token_hash = p_token_hash
+    AND setup_token.used_at IS NULL
+    AND setup_token.expires_at > statement_timestamp()
+    AND setup_token.failed_attempts < 5
+    AND application.status = 'approved'
+    AND application.source = 'tutti'
+$$;
 
 CREATE FUNCTION public.matti_complete_school_setup(
   p_challenge_id UUID,
@@ -360,7 +413,11 @@ CREATE FUNCTION public.matti_complete_school_setup(
 RETURNS TABLE (
   registration_id UUID,
   school_name TEXT,
-  invite_code_id UUID
+  club_name TEXT,
+  source TEXT,
+  invite_code_id UUID,
+  max_uses INTEGER,
+  expires_at TIMESTAMPTZ
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -369,7 +426,12 @@ AS $$
 DECLARE
   school_registration_id UUID;
   registration_school_name TEXT;
+  registration_club_name TEXT;
+  registration_source TEXT;
   invite_id UUID;
+  invite_max_uses INTEGER;
+  invite_expires_at TIMESTAMPTZ;
+  invite_label TEXT;
 BEGIN
   IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$'
     OR p_invite_code_hash IS NULL OR p_invite_code_hash !~ '^[0-9a-f]{64}$'
@@ -383,8 +445,45 @@ BEGIN
     OR p_label IS NULL OR length(p_label) NOT BETWEEN 1 AND 80
     OR p_max_uses IS NULL OR p_max_uses NOT BETWEEN 1 AND 10000
     OR p_expires_at IS NULL OR p_expires_at <= statement_timestamp()
-    OR p_expires_at > statement_timestamp() + INTERVAL '365 days' THEN
+    OR p_expires_at > statement_timestamp() + INTERVAL '3650 days' THEN
     RETURN;
+  END IF;
+
+  SELECT setup_token.registration_id
+  INTO school_registration_id
+  FROM public.matti_school_setup_tokens AS setup_token
+  WHERE (p_challenge_id IS NULL OR setup_token.id = p_challenge_id)
+    AND setup_token.token_hash = p_token_hash
+    AND setup_token.used_at IS NULL
+    AND setup_token.expires_at > statement_timestamp()
+    AND setup_token.failed_attempts < 5
+  FOR UPDATE;
+
+  IF school_registration_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  SELECT application.school_name, application.club_name, application.source
+  INTO registration_school_name, registration_club_name, registration_source
+  FROM public.matti_school_registrations AS application
+  WHERE application.id = school_registration_id
+    AND application.status = 'approved';
+
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+
+  IF registration_source = 'tutti' THEN
+    invite_max_uses := 10000;
+    invite_expires_at := statement_timestamp() + INTERVAL '3650 days';
+    invite_label := 'Tutti専用招待コード';
+  ELSE
+    IF p_expires_at > statement_timestamp() + INTERVAL '365 days' THEN
+      RETURN;
+    END IF;
+    invite_max_uses := p_max_uses;
+    invite_expires_at := p_expires_at;
+    invite_label := p_label;
   END IF;
 
   IF p_challenge_id IS NULL THEN
@@ -418,16 +517,6 @@ BEGIN
     RETURN;
   END IF;
 
-  SELECT application.school_name
-  INTO registration_school_name
-  FROM public.matti_school_registrations AS application
-  WHERE application.id = school_registration_id
-    AND application.status = 'approved';
-
-  IF NOT FOUND THEN
-    RETURN;
-  END IF;
-
   INSERT INTO public.matti_school_settings(registration_id, passphrase_hash)
   VALUES (school_registration_id, p_passphrase_hash);
 
@@ -435,8 +524,8 @@ BEGIN
     code, label, passphrase_hash, school_name, role, max_uses, expires_at,
     school_registration_id
   ) VALUES (
-    p_invite_code_hash, p_label, p_passphrase_hash, registration_school_name,
-    'member', p_max_uses, p_expires_at, school_registration_id
+    p_invite_code_hash, invite_label, p_passphrase_hash, registration_school_name,
+    'member', invite_max_uses, invite_expires_at, school_registration_id
   ) RETURNING id INTO invite_id;
 
   INSERT INTO public.matti_school_invite_issuances(registration_id, invite_code_id)
@@ -447,11 +536,16 @@ BEGIN
   WHERE application.id = school_registration_id;
 
   RETURN QUERY
-  SELECT school_registration_id, registration_school_name, invite_id;
+  SELECT school_registration_id, registration_school_name, registration_club_name,
+         registration_source, invite_id, invite_max_uses, invite_expires_at;
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.matti_request_school_management(
+DROP FUNCTION IF EXISTS public.matti_request_school_management(
+  TEXT, TEXT, UUID, TEXT, TIMESTAMPTZ
+);
+
+CREATE FUNCTION public.matti_request_school_management(
   p_school_name TEXT,
   p_email TEXT,
   p_challenge_id UUID,
@@ -461,8 +555,10 @@ CREATE OR REPLACE FUNCTION public.matti_request_school_management(
 RETURNS TABLE (
   registration_id UUID,
   school_name TEXT,
+  source TEXT,
   applicant_email TEXT,
-  advisor_email TEXT
+  advisor_email TEXT,
+  tutti_admin_email TEXT
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -485,7 +581,8 @@ BEGIN
   WHERE application.status = 'approved'
     AND lower(application.school_name) = lower(trim(p_school_name))
     AND (lower(application.applicant_email) = lower(trim(p_email))
-      OR lower(application.advisor_email) = lower(trim(p_email)))
+      OR lower(application.advisor_email) = lower(trim(p_email))
+      OR lower(application.tutti_admin_email) = lower(trim(p_email)))
   ORDER BY application.decided_at DESC NULLS LAST, application.submitted_at DESC
   LIMIT 1
   FOR UPDATE;
@@ -513,8 +610,8 @@ BEGIN
   ) VALUES (p_challenge_id, school_id, p_token_hash, p_expires_at);
 
   RETURN QUERY
-  SELECT application.id, application.school_name,
-         application.applicant_email, application.advisor_email
+  SELECT application.id, application.school_name, application.source,
+         application.applicant_email, application.advisor_email, application.tutti_admin_email
   FROM public.matti_school_registrations AS application
   WHERE application.id = school_id;
 END;
@@ -916,6 +1013,8 @@ REVOKE ALL ON FUNCTION public.matti_claim_school_registration(
 REVOKE ALL ON FUNCTION public.matti_complete_school_setup(
   UUID, TEXT, TEXT, TEXT, TEXT, INTEGER, TIMESTAMPTZ
 ) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.matti_get_school_setup_info(UUID, TEXT)
+  FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.matti_request_school_management(
   TEXT, TEXT, UUID, TEXT, TIMESTAMPTZ
 ) FROM PUBLIC, anon, authenticated;
@@ -933,6 +1032,8 @@ GRANT EXECUTE ON FUNCTION public.matti_claim_school_registration(
 GRANT EXECUTE ON FUNCTION public.matti_complete_school_setup(
   UUID, TEXT, TEXT, TEXT, TEXT, INTEGER, TIMESTAMPTZ
 ) TO service_role;
+GRANT EXECUTE ON FUNCTION public.matti_get_school_setup_info(UUID, TEXT)
+  TO service_role;
 GRANT EXECUTE ON FUNCTION public.matti_request_school_management(
   TEXT, TEXT, UUID, TEXT, TIMESTAMPTZ
 ) TO service_role;

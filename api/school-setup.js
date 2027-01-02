@@ -12,16 +12,16 @@ function getResendConfiguration(environment) {
 }
 async function sendSchoolApprovalEmails(application, setupUrl, expiresAt, environment = process.env, send = fetch) {
   const { apiKey, from } = getResendConfiguration(environment);
-  const recipients = [...new Map(
+  const recipients = application.source === "tutti" ? [application.tutti_admin_email || application.applicant_email] : [...new Map(
     [application.applicant_email, application.advisor_email].map((email) => [email.toLowerCase(), email])
   ).values()];
   const text = [
-    `${application.school_name} \u306E\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F\u3002`,
+    application.source === "tutti" ? `${application.school_name}\u30FB${application.club_name} \u306ETutti\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F\u3002` : `${application.school_name} \u306E\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F\u3002`,
+    ...application.source === "tutti" ? [] : [`\u7533\u8ACB\u8005: ${application.applicant_name}`],
     "",
-    `\u7533\u8ACB\u8005: ${application.applicant_name}`,
     `\u6709\u52B9\u671F\u9650: ${new Date(expiresAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}`,
     "",
-    "\u6B21\u306E\u5C02\u7528URL\u304B\u3089\u5B66\u6821\u306E\u5408\u8A00\u8449\u3092\u8A2D\u5B9A\u3057\u3001\u6700\u521D\u306E\u62DB\u5F85\u30B3\u30FC\u30C9\u3092\u767A\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u3053\u306EURL\u306F1\u56DE\u306E\u307F\u4F7F\u7528\u3067\u304D\u307E\u3059\u3002",
+    application.source === "tutti" ? "\u6B21\u306E\u5C02\u7528URL\u304B\u3089\u7D44\u7E54\u306E\u5408\u8A00\u8449\u3092\u8A2D\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u8A2D\u5B9A\u5B8C\u4E86\u5F8C\u3001Tutti\u5C02\u7528\u62DB\u5F85\u30B3\u30FC\u30C9\u304C\u767A\u884C\u3055\u308C\u307E\u3059\u3002\u3053\u306EURL\u306F1\u56DE\u306E\u307F\u4F7F\u7528\u3067\u304D\u307E\u3059\u3002" : "\u6B21\u306E\u5C02\u7528URL\u304B\u3089\u5B66\u6821\u306E\u5408\u8A00\u8449\u3092\u8A2D\u5B9A\u3057\u3001\u6700\u521D\u306E\u62DB\u5F85\u30B3\u30FC\u30C9\u3092\u767A\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u3053\u306EURL\u306F1\u56DE\u306E\u307F\u4F7F\u7528\u3067\u304D\u307E\u3059\u3002",
     setupUrl
   ].join("\n");
   const response = await send("https://api.resend.com/emails", {
@@ -33,7 +33,7 @@ async function sendSchoolApprovalEmails(application, setupUrl, expiresAt, enviro
     body: JSON.stringify({
       from,
       to: recipients,
-      subject: "\u3010Matti\u3011\u5B66\u6821\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F",
+      subject: application.source === "tutti" ? "\u3010Matti\u3011Tutti\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F" : "\u3010Matti\u3011\u5B66\u6821\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F",
       text
     }),
     signal: AbortSignal.timeout(1e4)
@@ -44,7 +44,7 @@ async function sendSchoolApprovalEmails(application, setupUrl, expiresAt, enviro
 }
 async function sendSchoolManagementEmail(application, setupUrl, expiresAt, environment = process.env, send = fetch) {
   const { apiKey, from } = getResendConfiguration(environment);
-  const recipients = [...new Map(
+  const recipients = application.source === "tutti" ? [application.tutti_admin_email || application.applicant_email] : [...new Map(
     [application.applicant_email, application.advisor_email].map((email) => [email.toLowerCase(), email])
   ).values()];
   const text = [
@@ -127,8 +127,21 @@ async function completeSchoolSetup(input) {
   return row ? {
     registrationId: row.registration_id,
     schoolName: row.school_name,
-    inviteId: row.invite_code_id
+    clubName: row.club_name,
+    source: row.source,
+    inviteId: row.invite_code_id,
+    maxUses: row.max_uses,
+    expiresAt: row.expires_at
   } : null;
+}
+async function inspectSchoolSetup(input) {
+  const { data, error } = await getSupabaseAdmin().rpc("matti_get_school_setup_info", {
+    p_challenge_id: input.challengeId,
+    p_token_hash: input.setupTokenHash
+  });
+  throwIfError(error, "school setup token inspection");
+  const row = Array.isArray(data) ? data[0] : data;
+  return row ? { schoolName: row.school_name, clubName: row.club_name, source: row.source } : null;
 }
 async function requestSchoolManagement(input) {
   const { data, error } = await getSupabaseAdmin().rpc("matti_request_school_management", {
@@ -186,14 +199,14 @@ var defaultApprovalDependencies = {
   environment: process.env,
   now: () => /* @__PURE__ */ new Date()
 };
-function schoolSetupUrl(token, challengeId, mode, environment) {
+function schoolSetupUrl(token, challengeId, mode, source, environment) {
   const configuredUrl = environment.MATTI_APP_URL;
   if (!configuredUrl) throw new Error("MATTI_APP_URL must be configured to send school setup emails.");
   const appUrl = new URL(configuredUrl);
   if (appUrl.protocol !== "https:" && !(appUrl.protocol === "http:" && ["localhost", "127.0.0.1"].includes(appUrl.hostname))) {
     throw new Error("MATTI_APP_URL must use HTTPS outside local development.");
   }
-  const setupUrl = new URL("/setup", appUrl);
+  const setupUrl = new URL(source === "tutti" && mode === "initialize" ? "/setup-passphrase" : "/setup", appUrl);
   setupUrl.searchParams.set("token", token);
   setupUrl.searchParams.set("challenge", challengeId);
   if (mode === "manage") setupUrl.searchParams.set("manage", "1");
@@ -202,20 +215,17 @@ function schoolSetupUrl(token, challengeId, mode, environment) {
 function isSchoolSetupEmailConfigured(environment = process.env) {
   if (!isSchoolApprovalEmailConfigured(environment)) return false;
   try {
-    schoolSetupUrl("configuration-check", randomUUID2(), "initialize", environment);
+    schoolSetupUrl("configuration-check", randomUUID2(), "initialize", "school", environment);
     return true;
   } catch {
     return false;
   }
 }
 async function approveSchoolRegistrationAndNotify(registrationId, decidedBy, dependencies = defaultApprovalDependencies) {
-  if (!isSchoolSetupEmailConfigured(dependencies.environment)) {
-    throw new Error("Resend and MATTI_APP_URL must be configured to send school setup emails.");
-  }
   const setupToken = randomBytes(32).toString("base64url");
   const setupTokenId = randomUUID2();
   const expiresAt = schoolSetupTokenExpiry(dependencies.now());
-  const setupUrl = schoolSetupUrl(setupToken, setupTokenId, "initialize", dependencies.environment);
+  schoolSetupUrl(setupToken, setupTokenId, "initialize", "school", dependencies.environment);
   const approved = await dependencies.claim({
     registrationId,
     setupTokenHash: hashInviteCode(setupToken),
@@ -224,21 +234,31 @@ async function approveSchoolRegistrationAndNotify(registrationId, decidedBy, dep
     setupTokenId
   });
   if (!approved) return null;
+  const setupUrl = schoolSetupUrl(setupToken, setupTokenId, "initialize", approved.source, dependencies.environment);
+  const saveNotificationStatus = async (status) => {
+    try {
+      await dependencies.updateNotificationStatus(registrationId, status);
+    } catch (error) {
+      console.error(`Could not save school setup email ${status} status`, error);
+    }
+  };
+  if (!isSchoolApprovalEmailConfigured(dependencies.environment)) {
+    await saveNotificationStatus("failed");
+    return { expiresAt, setupUrl, emailStatus: "not_configured" };
+  }
   try {
     await dependencies.sendEmail(approved, setupUrl, expiresAt);
-    await dependencies.updateNotificationStatus(registrationId, "sent");
-    return { expiresAt };
+    await saveNotificationStatus("sent");
+    return { expiresAt, setupUrl, emailStatus: "sent" };
   } catch (error) {
-    try {
-      await dependencies.updateNotificationStatus(registrationId, "failed");
-    } catch (statusError) {
-      console.error("Could not save school setup email failure", statusError);
-    }
-    throw error;
+    console.error("School setup email delivery failed", error);
+    await saveNotificationStatus("failed");
+    return { expiresAt, setupUrl, emailStatus: "failed" };
   }
 }
 var defaultSetupDependencies = {
   initialize: completeSchoolSetup,
+  inspect: inspectSchoolSetup,
   requestManagement: requestSchoolManagement,
   manage: manageSchool,
   sendManagementEmail: (application, setupUrl, expiresAt) => sendSchoolManagementEmail(application, setupUrl, expiresAt),
@@ -285,6 +305,13 @@ function getInviteOptions(data, now) {
     expiresAt: new Date(now.getTime() + expiresInDays * 24 * 60 * 60 * 1e3).toISOString()
   };
 }
+function getTuttiInviteOptions(now) {
+  return {
+    label: "Tutti\u5C02\u7528\u62DB\u5F85\u30B3\u30FC\u30C9",
+    maxUses: 1e4,
+    expiresAt: new Date(now.getTime() + 3650 * 24 * 60 * 60 * 1e3).toISOString()
+  };
+}
 async function schoolSetupHandler(request, response, dependencies = defaultSetupDependencies) {
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("Referrer-Policy", "no-referrer");
@@ -304,6 +331,26 @@ async function schoolSetupHandler(request, response, dependencies = defaultSetup
     return;
   }
   const operation = data.operation;
+  if (operation === "inspect") {
+    const setupToken2 = typeof data.setupToken === "string" ? data.setupToken : "";
+    const challengeId2 = typeof data.challengeId === "string" ? data.challengeId : null;
+    if (!/^[A-Za-z0-9_-]{43}$/u.test(setupToken2) || challengeId2 !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(challengeId2)) {
+      response.status(400).json({ error: "\u5C02\u7528URL\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
+      return;
+    }
+    try {
+      const setupInfo = await dependencies.inspect({ challengeId: challengeId2, setupTokenHash: hashInviteCode(setupToken2) });
+      if (!setupInfo || setupInfo.source !== "tutti") {
+        response.status(403).json({ error: "\u5C02\u7528URL\u306F\u7121\u52B9\u304B\u3001\u671F\u9650\u5207\u308C\u3001\u307E\u305F\u306F\u4F7F\u7528\u6E08\u307F\u3067\u3059\u3002" });
+        return;
+      }
+      response.status(200).json({ ok: true, ...setupInfo });
+    } catch (error) {
+      console.error("School setup token inspection failed", error);
+      response.status(503).json({ error: "\u7533\u8ACB\u5185\u5BB9\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u6642\u9593\u3092\u304A\u3044\u3066\u518D\u5EA6\u304A\u8A66\u3057\u304F\u3060\u3055\u3044\u3002" });
+    }
+    return;
+  }
   if (operation === "request") {
     const schoolName = typeof data.schoolName === "string" ? data.schoolName.trim() : "";
     const email = typeof data.email === "string" ? data.email.trim() : "";
@@ -323,7 +370,7 @@ async function schoolSetupHandler(request, response, dependencies = defaultSetup
         expiresAt
       });
       if (application && isSchoolSetupEmailConfigured(dependencies.environment)) {
-        const setupUrl = schoolSetupUrl(token, challengeId2, "manage", dependencies.environment);
+        const setupUrl = schoolSetupUrl(token, challengeId2, "manage", application.source, dependencies.environment);
         try {
           await dependencies.sendManagementEmail(application, setupUrl, expiresAt);
         } catch (error) {
@@ -396,7 +443,7 @@ async function schoolSetupHandler(request, response, dependencies = defaultSetup
     response.status(400).json({ error: "\u5C02\u7528URL\u3068\u5408\u8A00\u8449\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
     return;
   }
-  const inviteOptions = getInviteOptions(data, dependencies.now());
+  const inviteOptions = data.tuttiSetup === true ? getTuttiInviteOptions(dependencies.now()) : getInviteOptions(data, dependencies.now());
   if (!inviteOptions) {
     response.status(400).json({ error: "\u62DB\u5F85\u30B3\u30FC\u30C9\u306E\u5229\u7528\u56DE\u6570\u3068\u6709\u52B9\u671F\u9650\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
     return;
@@ -417,9 +464,11 @@ async function schoolSetupHandler(request, response, dependencies = defaultSetup
     response.status(201).json({
       ok: true,
       schoolName: result.schoolName,
+      clubName: result.clubName,
+      source: result.source,
       inviteCode: code,
-      maxUses: inviteOptions.maxUses,
-      expiresAt: inviteOptions.expiresAt
+      maxUses: result.maxUses,
+      expiresAt: result.expiresAt
     });
   } catch (error) {
     console.error("School setup completion failed", error);

@@ -199,7 +199,7 @@ async function classifyContactRisk(message) {
 import { createHash, randomUUID } from "node:crypto";
 var alwaysOpen = process.env.ALWAYS_OPEN === "true";
 var tables = [
-  { id: "table-1", name: "\u7A93\u304E\u308F", x: 27, y: 34, currentTopic: null, lastTopicAt: 0, messagesSinceTopic: 0, messages: [], poll: { question: "\u30A8\u30D5\u30A7\u30AF\u30BF\u30FC\u6D3E\uFF1F\u30DE\u30EB\u30C1\u6D3E\uFF1F", options: ["\u5358\u4F53\u6D3E", "\u30DE\u30EB\u30C1\u6D3E"], votes: /* @__PURE__ */ new Map() } },
+  { id: "table-1", name: "\u7A93\u304E\u308F", x: 35, y: 38, currentTopic: null, lastTopicAt: 0, messagesSinceTopic: 0, messages: [], poll: { question: "\u30A8\u30D5\u30A7\u30AF\u30BF\u30FC\u6D3E\uFF1F\u30DE\u30EB\u30C1\u6D3E\uFF1F", options: ["\u5358\u4F53\u6D3E", "\u30DE\u30EB\u30C1\u6D3E"], votes: /* @__PURE__ */ new Map() } },
   { id: "table-2", name: "\u30EC\u30B3\u30FC\u30C9\u68DA", x: 67, y: 35, currentTopic: null, lastTopicAt: 0, messagesSinceTopic: 0, messages: [], poll: { question: "\u6B21\u306B\u30B3\u30D4\u30FC\u3059\u308B\u306A\u3089\uFF1F", options: ["\u65B0\u66F2", "\u5B9A\u756A\u66F2"], votes: /* @__PURE__ */ new Map() } },
   { id: "table-3", name: "\u30B9\u30C6\u30FC\u30B8\u524D", x: 47, y: 70, currentTopic: null, lastTopicAt: 0, messagesSinceTopic: 0, messages: [], poll: { question: "\u7DF4\u7FD2\u5F8C\u306E\u304A\u697D\u3057\u307F\u306F\uFF1F", options: ["\u65B0\u66F2\u63A2\u3057", "\u6A5F\u6750\u30C8\u30FC\u30AF"], votes: /* @__PURE__ */ new Map() } }
 ];
@@ -467,6 +467,10 @@ async function chatHandler(request, response) {
       response.status(400).json({ error: "\u5B89\u5168\u30D5\u30A3\u30EB\u30BF\u30FC\u306B\u3088\u308A\u9001\u4FE1\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002" });
       return;
     }
+    if (!await roomIsOpen(session.user)) {
+      response.status(403).json({ error: "\u304A\u5E97\u306F\u9589\u5E97\u4E2D\u3067\u3059\u3002" });
+      return;
+    }
     const { data, error } = await supabase.from("matti_http_chat_messages").insert({
       table_id: table.id,
       user_id: session.user.id,
@@ -537,6 +541,10 @@ async function boardHandler(request, response) {
         excerpt: redactSafetyExcerpt(`${bandName} ${postBody}`)
       });
       response.status(400).json({ error: "\u5B89\u5168\u30D5\u30A3\u30EB\u30BF\u30FC\u306B\u3088\u308A\u6295\u7A3F\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002" });
+      return;
+    }
+    if (!await roomIsOpen(session.user)) {
+      response.status(403).json({ error: "\u304A\u5E97\u306F\u9589\u5E97\u4E2D\u3067\u3059\u3002" });
       return;
     }
     const expiresAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1e3).toISOString();
@@ -617,6 +625,10 @@ async function presenceHandler(request, response) {
         response.status(400).json({ error: "\u30C6\u30FC\u30D6\u30EB\u306E\u8FD1\u304F\u3067\u7740\u5E2D\u3057\u3066\u304F\u3060\u3055\u3044\u3002" });
         return;
       }
+    }
+    if (!await roomIsOpen(session.user)) {
+      response.status(403).json({ error: "\u304A\u5E97\u306F\u9589\u5E97\u4E2D\u3067\u3059\u3002" });
+      return;
     }
     const { error } = await supabase.from("matti_room_presence").upsert({
       user_id: session.user.id,

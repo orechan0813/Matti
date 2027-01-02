@@ -18,12 +18,14 @@ function throwIfError(error, operation) {
 }
 async function persistSchoolRegistration(application) {
   const { data, error } = await getSupabaseAdmin().from("matti_school_registrations").insert({
+    source: application.source,
     school_name: application.schoolName,
     club_name: application.clubName,
     applicant_name: application.applicantName,
     applicant_role: application.applicantRole,
     applicant_email: application.email,
     advisor_email: application.advisorEmail,
+    tutti_admin_email: application.tuttiAdminEmail || null,
     activity_memo: application.activityMemo
   }).select("id").single();
   throwIfError(error, "school registration insert");
@@ -41,17 +43,36 @@ function cleanRequired(value, maxLength) {
 function parseSchoolRegistration(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const data = input;
+  const source = data.source === void 0 ? "school" : data.source;
   const schoolName = cleanRequired(data.schoolName, 100);
   const clubName = cleanRequired(data.clubName, 80);
+  const activityMemo = data.activityMemo === void 0 ? "" : typeof data.activityMemo === "string" ? data.activityMemo.trim() : null;
+  if (source === "tutti") {
+    const tuttiAdminEmail = cleanRequired(data.tuttiAdminEmail, 254);
+    if (!schoolName || !clubName || !tuttiAdminEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(tuttiAdminEmail) || activityMemo === null || activityMemo.length > 1e3 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(activityMemo)) {
+      return null;
+    }
+    return {
+      source,
+      schoolName,
+      clubName,
+      applicantName: "Tutti\u7BA1\u7406\u8005",
+      applicantRole: "Tutti\u7BA1\u7406\u8005",
+      email: tuttiAdminEmail,
+      advisorEmail: tuttiAdminEmail,
+      activityMemo,
+      tuttiAdminEmail
+    };
+  }
+  if (source !== "school") return null;
   const applicantName = cleanRequired(data.applicantName, 80);
   const applicantRole = cleanRequired(data.applicantRole, 40);
   const email = cleanRequired(data.email, 254);
   const advisorEmail = cleanRequired(data.advisorEmail, 254);
-  const activityMemo = data.activityMemo === void 0 ? "" : typeof data.activityMemo === "string" ? data.activityMemo.trim() : null;
   if (!schoolName || !clubName || !applicantName || !applicantRole || !email || !advisorEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(advisorEmail) || activityMemo === null || activityMemo.length > 1e3 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(activityMemo)) {
     return null;
   }
-  return { schoolName, clubName, applicantName, applicantRole, email, advisorEmail, activityMemo };
+  return { source, schoolName, clubName, applicantName, applicantRole, email, advisorEmail, activityMemo };
 }
 function escapeDiscordMarkdown(value) {
   return value.replace(/([\\_*~`|>])/gu, "\\$1");
@@ -67,12 +88,15 @@ function createSchoolRegistrationWebhookBody(application) {
       title: "\u65B0\u898F\u5B66\u6821\u767B\u9332\u7533\u8ACB",
       color: 12751962,
       fields: [
+        { name: "\u7533\u8ACB\u7A2E\u5225", value: application.source === "tutti" ? "Tutti\u9023\u643A" : "\u5B66\u6821\u767B\u9332", inline: true },
         { name: "\u5B66\u6821\u540D", value: escapeDiscordMarkdown(application.schoolName), inline: true },
         { name: "\u90E8\u6D3B\u540D", value: escapeDiscordMarkdown(application.clubName), inline: true },
-        { name: "\u7533\u8ACB\u8005", value: escapeDiscordMarkdown(application.applicantName), inline: true },
-        { name: "\u5F79\u8077", value: escapeDiscordMarkdown(application.applicantRole), inline: true },
-        { name: "\u9023\u7D61\u7528\u30E1\u30FC\u30EB", value: escapeDiscordMarkdown(application.email), inline: true },
-        { name: "\u9867\u554F\u30E1\u30FC\u30EB", value: escapeDiscordMarkdown(application.advisorEmail), inline: true },
+        ...application.source === "tutti" ? [{ name: "Tutti\u7BA1\u7406\u8005\u30E1\u30FC\u30EB", value: escapeDiscordMarkdown(application.tuttiAdminEmail || application.email), inline: true }] : [
+          { name: "\u7533\u8ACB\u8005", value: escapeDiscordMarkdown(application.applicantName), inline: true },
+          { name: "\u5F79\u8077", value: escapeDiscordMarkdown(application.applicantRole), inline: true },
+          { name: "\u9023\u7D61\u7528\u30E1\u30FC\u30EB", value: escapeDiscordMarkdown(application.email), inline: true },
+          { name: "\u9867\u554F\u30E1\u30FC\u30EB", value: escapeDiscordMarkdown(application.advisorEmail), inline: true }
+        ],
         {
           name: "\u6D3B\u52D5\u72B6\u6CC1\u30FB\u88DC\u8DB3\u30E1\u30E2",
           value: truncateDiscordField(escapeDiscordMarkdown(application.activityMemo || "\u8A18\u8F09\u306A\u3057"), 1024),
@@ -90,12 +114,20 @@ function createSchoolRegistrationBotMessage(application, registrationId) {
     ...body,
     components: [{
       type: 1,
-      components: [{
-        type: 2,
-        style: 3,
-        label: "\u627F\u8A8D\u3057\u3066URL\u3092\u9001\u308B",
-        custom_id: `school-approve:${registrationId}`
-      }]
+      components: [
+        {
+          type: 2,
+          style: 3,
+          label: "\u2705 \u627F\u8A8D\u3057\u3066\u5408\u8A00\u8449\u8A2D\u5B9AURL\u3092\u767A\u884C",
+          custom_id: `school-approve:${registrationId}`
+        },
+        {
+          type: 2,
+          style: 4,
+          label: "\u274C \u5374\u4E0B\u3059\u308B",
+          custom_id: `school-reject:${registrationId}`
+        }
+      ]
     }]
   };
 }

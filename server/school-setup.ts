@@ -10,6 +10,7 @@ import {
   createPassphraseHash,
   generateInviteCode,
   hashInviteCode,
+  inspectSchoolSetup,
   manageSchool,
   requestSchoolManagement,
   updateSchoolRegistrationNotificationStatus
@@ -53,6 +54,7 @@ function schoolSetupUrl(
   token: string,
   challengeId: string,
   mode: "initialize" | "manage",
+  source: "school" | "tutti",
   environment: NodeJS.ProcessEnv
 ): string {
   const configuredUrl = environment.MATTI_APP_URL;
@@ -62,7 +64,7 @@ function schoolSetupUrl(
     && !(appUrl.protocol === "http:" && ["localhost", "127.0.0.1"].includes(appUrl.hostname))) {
     throw new Error("MATTI_APP_URL must use HTTPS outside local development.");
   }
-  const setupUrl = new URL("/setup", appUrl);
+  const setupUrl = new URL(source === "tutti" && mode === "initialize" ? "/setup-passphrase" : "/setup", appUrl);
   setupUrl.searchParams.set("token", token);
   setupUrl.searchParams.set("challenge", challengeId);
   if (mode === "manage") setupUrl.searchParams.set("manage", "1");
@@ -72,7 +74,7 @@ function schoolSetupUrl(
 export function isSchoolSetupEmailConfigured(environment: NodeJS.ProcessEnv = process.env): boolean {
   if (!isSchoolApprovalEmailConfigured(environment)) return false;
   try {
-    schoolSetupUrl("configuration-check", randomUUID(), "initialize", environment);
+    schoolSetupUrl("configuration-check", randomUUID(), "initialize", "school", environment);
     return true;
   } catch {
     return false;
@@ -83,14 +85,11 @@ export async function approveSchoolRegistrationAndNotify(
   registrationId: string,
   decidedBy: string | null,
   dependencies: SchoolSetupApprovalDependencies = defaultApprovalDependencies
-): Promise<{ expiresAt: string } | null> {
-  if (!isSchoolSetupEmailConfigured(dependencies.environment)) {
-    throw new Error("Resend and MATTI_APP_URL must be configured to send school setup emails.");
-  }
+): Promise<{ expiresAt: string; setupUrl: string; emailStatus: "sent" | "failed" | "not_configured" } | null> {
   const setupToken = randomBytes(32).toString("base64url");
   const setupTokenId = randomUUID();
   const expiresAt = schoolSetupTokenExpiry(dependencies.now());
-  const setupUrl = schoolSetupUrl(setupToken, setupTokenId, "initialize", dependencies.environment);
+  schoolSetupUrl(setupToken, setupTokenId, "initialize", "school", dependencies.environment);
   const approved = await dependencies.claim({
     registrationId,
     setupTokenHash: hashInviteCode(setupToken),
@@ -99,18 +98,27 @@ export async function approveSchoolRegistrationAndNotify(
     setupTokenId
   });
   if (!approved) return null;
+  const setupUrl = schoolSetupUrl(setupToken, setupTokenId, "initialize", approved.source, dependencies.environment);
 
+  const saveNotificationStatus = async (status: "sent" | "failed") => {
+    try {
+      await dependencies.updateNotificationStatus(registrationId, status);
+    } catch (error) {
+      console.error(`Could not save school setup email ${status} status`, error);
+    }
+  };
+  if (!isSchoolApprovalEmailConfigured(dependencies.environment)) {
+    await saveNotificationStatus("failed");
+    return { expiresAt, setupUrl, emailStatus: "not_configured" };
+  }
   try {
     await dependencies.sendEmail(approved, setupUrl, expiresAt);
-    await dependencies.updateNotificationStatus(registrationId, "sent");
-    return { expiresAt };
+    await saveNotificationStatus("sent");
+    return { expiresAt, setupUrl, emailStatus: "sent" };
   } catch (error) {
-    try {
-      await dependencies.updateNotificationStatus(registrationId, "failed");
-    } catch (statusError) {
-      console.error("Could not save school setup email failure", statusError);
-    }
-    throw error;
+    console.error("School setup email delivery failed", error);
+    await saveNotificationStatus("failed");
+    return { expiresAt, setupUrl, emailStatus: "failed" };
   }
 }
 
@@ -135,7 +143,16 @@ export interface SchoolSetupHandlerDependencies {
     label: string;
     maxUses: number;
     expiresAt: string;
-  }) => Promise<{ registrationId: string; schoolName: string; inviteId: string } | null>;
+  }) => Promise<{
+    registrationId: string;
+    schoolName: string;
+    clubName: string;
+    source: "school" | "tutti";
+    inviteId: string;
+    maxUses: number;
+    expiresAt: string;
+  } | null>;
+  inspect: (input: { challengeId: string | null; setupTokenHash: string }) => ReturnType<typeof inspectSchoolSetup>;
   requestManagement: (input: {
     schoolName: string;
     email: string;
@@ -164,6 +181,7 @@ export interface SchoolSetupHandlerDependencies {
 
 const defaultSetupDependencies: SchoolSetupHandlerDependencies = {
   initialize: completeSchoolSetup,
+  inspect: inspectSchoolSetup,
   requestManagement: requestSchoolManagement,
   manage: manageSchool,
   sendManagementEmail: (application, setupUrl, expiresAt) =>
@@ -229,6 +247,14 @@ function getInviteOptions(data: Record<string, unknown>, now: Date) {
   };
 }
 
+function getTuttiInviteOptions(now: Date) {
+  return {
+    label: "Tutti専用招待コード",
+    maxUses: 10_000,
+    expiresAt: new Date(now.getTime() + 3650 * 24 * 60 * 60 * 1000).toISOString()
+  };
+}
+
 export async function schoolSetupHandler(
   request: ApiRequest,
   response: ApiResponse,
@@ -253,6 +279,28 @@ export async function schoolSetupHandler(
   }
 
   const operation = data.operation;
+  if (operation === "inspect") {
+    const setupToken = typeof data.setupToken === "string" ? data.setupToken : "";
+    const challengeId = typeof data.challengeId === "string" ? data.challengeId : null;
+    if (!/^[A-Za-z0-9_-]{43}$/u.test(setupToken)
+      || (challengeId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(challengeId))) {
+      response.status(400).json({ error: "専用URLを確認してください。" });
+      return;
+    }
+    try {
+      const setupInfo = await dependencies.inspect({ challengeId, setupTokenHash: hashInviteCode(setupToken) });
+      if (!setupInfo || setupInfo.source !== "tutti") {
+        response.status(403).json({ error: "専用URLは無効か、期限切れ、または使用済みです。" });
+        return;
+      }
+      response.status(200).json({ ok: true, ...setupInfo });
+    } catch (error) {
+      console.error("School setup token inspection failed", error);
+      response.status(503).json({ error: "申請内容を確認できませんでした。時間をおいて再度お試しください。" });
+    }
+    return;
+  }
+
   if (operation === "request") {
     const schoolName = typeof data.schoolName === "string" ? data.schoolName.trim() : "";
     const email = typeof data.email === "string" ? data.email.trim() : "";
@@ -273,7 +321,7 @@ export async function schoolSetupHandler(
         expiresAt
       });
       if (application && isSchoolSetupEmailConfigured(dependencies.environment)) {
-        const setupUrl = schoolSetupUrl(token, challengeId, "manage", dependencies.environment);
+        const setupUrl = schoolSetupUrl(token, challengeId, "manage", application.source, dependencies.environment);
         try {
           await dependencies.sendManagementEmail(application, setupUrl, expiresAt);
         } catch (error) {
@@ -354,7 +402,9 @@ export async function schoolSetupHandler(
     response.status(400).json({ error: "専用URLと合言葉を確認してください。" });
     return;
   }
-  const inviteOptions = getInviteOptions(data, dependencies.now());
+  const inviteOptions = data.tuttiSetup === true
+    ? getTuttiInviteOptions(dependencies.now())
+    : getInviteOptions(data, dependencies.now());
   if (!inviteOptions) {
     response.status(400).json({ error: "招待コードの利用回数と有効期限を確認してください。" });
     return;
@@ -375,9 +425,11 @@ export async function schoolSetupHandler(
     response.status(201).json({
       ok: true,
       schoolName: result.schoolName,
+      clubName: result.clubName,
+      source: result.source,
       inviteCode: code,
-      maxUses: inviteOptions.maxUses,
-      expiresAt: inviteOptions.expiresAt
+      maxUses: result.maxUses,
+      expiresAt: result.expiresAt
     });
   } catch (error) {
     console.error("School setup completion failed", error);

@@ -484,7 +484,12 @@ app.post("/api/advisor/school-registrations/:registrationId/approve", requireUse
       res.status(409).json({ error: "申請は未対応ではないか、すでに処理されています。" });
       return;
     }
-    res.status(200).json({ ok: true, expiresAt: approved.expiresAt });
+    res.status(200).json({
+      ok: true,
+      expiresAt: approved.expiresAt,
+      setupUrl: approved.setupUrl,
+      emailStatus: approved.emailStatus
+    });
   } catch (error) {
     console.error("School registration approval email failed", error);
     res.status(503).json({

@@ -50,6 +50,7 @@ test("Discord endpoint verifies raw signatures, answers PING, and rejects stale 
   const dependencies = {
     environment,
     approve: async () => { approvalCalls++; return null; },
+    reject: async () => false,
     send: fetch,
     now: () => now
   };
@@ -71,8 +72,13 @@ test("Discord approval acknowledges clicks, approves once, and disables the butt
     environment,
     approve: async () => {
       approvalCalls++;
-      return approvalCalls === 1 ? { expiresAt: "2026-12-31T00:00:00.000Z" } : null;
+      return approvalCalls === 1 ? {
+        expiresAt: "2026-12-31T00:00:00.000Z",
+        setupUrl: "https://matti.example/setup-passphrase?token=manual-token",
+        emailStatus: "failed" as const
+      } : null;
     },
+    reject: async () => false,
     send: async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ url: String(input), init });
       return new Response(null, { status: 204 });
@@ -102,6 +108,13 @@ test("Discord approval acknowledges clicks, approves once, and disables the butt
   assert.deepEqual(JSON.parse(String(edits[0].init?.body)).components, []);
   assert.match(JSON.parse(String(edits[0].init?.body)).embeds[0].title, /承認済み/u);
   assert.match(JSON.parse(String(edits[1].init?.body)).embeds[0].title, /対応済み/u);
+  const followups = requests.filter(({ url, init }) =>
+    url.includes("/webhooks/application-id/interaction-token") && init?.method === "POST");
+  assert.equal(followups.length, 2);
+  const firstFollowup = JSON.parse(String(followups[0].init?.body)) as { content: string; flags: number };
+  assert.equal(firstFollowup.flags, 64);
+  assert.match(firstFollowup.content, /メール送信に失敗/u);
+  assert.match(firstFollowup.content, /setup-passphrase\?token=manual-token/u);
 });
 
 test("Discord endpoint denies users other than the configured administrator", async () => {
@@ -119,10 +132,40 @@ test("Discord endpoint denies users other than the configured administrator", as
   }), response, {
     environment,
     approve: async () => { approvalCalls++; return null; },
+    reject: async () => false,
     send: fetch,
     now: () => now
   });
   assert.equal(response.statusCode, 200);
   assert.equal(approvalCalls, 0);
   assert.equal((response.body as { data: { flags: number } }).data.flags, 64);
+});
+
+test("Discord rejection only changes a pending request and replies ephemerally", async () => {
+  let rejectCalls = 0;
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const response = new MockApiResponse();
+  await discordInteractionsHandler(signedRequest({
+    id: "interaction-id",
+    token: "interaction-token",
+    type: 3,
+    application_id: "application-id",
+    channel_id: "channel-id",
+    user: { id: "admin-discord-id" },
+    message: { id: "message-id", embeds: [{ fields: [] }] },
+    data: { custom_id: "school-reject:12345678-1234-4234-8234-123456789012" }
+  }), response, {
+    environment,
+    approve: async () => null,
+    reject: async () => { rejectCalls++; return true; },
+    send: async (input, init) => {
+      requests.push({ url: String(input), init });
+      return new Response(null, { status: 204 });
+    },
+    now: () => now
+  });
+  assert.equal(rejectCalls, 1);
+  const followup = requests.find(({ url }) => url.includes("/webhooks/application-id/interaction-token"));
+  assert.match(String(followup?.init?.body), /申請を却下しました/u);
+  assert.equal((JSON.parse(String(followup?.init?.body)) as { flags: number }).flags, 64);
 });

@@ -15,16 +15,16 @@ function getResendConfiguration(environment) {
 }
 async function sendSchoolApprovalEmails(application, setupUrl, expiresAt, environment = process.env, send = fetch) {
   const { apiKey, from } = getResendConfiguration(environment);
-  const recipients = [...new Map(
+  const recipients = application.source === "tutti" ? [application.tutti_admin_email || application.applicant_email] : [...new Map(
     [application.applicant_email, application.advisor_email].map((email) => [email.toLowerCase(), email])
   ).values()];
   const text = [
-    `${application.school_name} \u306E\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F\u3002`,
+    application.source === "tutti" ? `${application.school_name}\u30FB${application.club_name} \u306ETutti\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F\u3002` : `${application.school_name} \u306E\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F\u3002`,
+    ...application.source === "tutti" ? [] : [`\u7533\u8ACB\u8005: ${application.applicant_name}`],
     "",
-    `\u7533\u8ACB\u8005: ${application.applicant_name}`,
     `\u6709\u52B9\u671F\u9650: ${new Date(expiresAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}`,
     "",
-    "\u6B21\u306E\u5C02\u7528URL\u304B\u3089\u5B66\u6821\u306E\u5408\u8A00\u8449\u3092\u8A2D\u5B9A\u3057\u3001\u6700\u521D\u306E\u62DB\u5F85\u30B3\u30FC\u30C9\u3092\u767A\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u3053\u306EURL\u306F1\u56DE\u306E\u307F\u4F7F\u7528\u3067\u304D\u307E\u3059\u3002",
+    application.source === "tutti" ? "\u6B21\u306E\u5C02\u7528URL\u304B\u3089\u7D44\u7E54\u306E\u5408\u8A00\u8449\u3092\u8A2D\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u8A2D\u5B9A\u5B8C\u4E86\u5F8C\u3001Tutti\u5C02\u7528\u62DB\u5F85\u30B3\u30FC\u30C9\u304C\u767A\u884C\u3055\u308C\u307E\u3059\u3002\u3053\u306EURL\u306F1\u56DE\u306E\u307F\u4F7F\u7528\u3067\u304D\u307E\u3059\u3002" : "\u6B21\u306E\u5C02\u7528URL\u304B\u3089\u5B66\u6821\u306E\u5408\u8A00\u8449\u3092\u8A2D\u5B9A\u3057\u3001\u6700\u521D\u306E\u62DB\u5F85\u30B3\u30FC\u30C9\u3092\u767A\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u3053\u306EURL\u306F1\u56DE\u306E\u307F\u4F7F\u7528\u3067\u304D\u307E\u3059\u3002",
     setupUrl
   ].join("\n");
   const response = await send("https://api.resend.com/emails", {
@@ -36,7 +36,7 @@ async function sendSchoolApprovalEmails(application, setupUrl, expiresAt, enviro
     body: JSON.stringify({
       from,
       to: recipients,
-      subject: "\u3010Matti\u3011\u5B66\u6821\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F",
+      subject: application.source === "tutti" ? "\u3010Matti\u3011Tutti\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F" : "\u3010Matti\u3011\u5B66\u6821\u767B\u9332\u7533\u8ACB\u304C\u627F\u8A8D\u3055\u308C\u307E\u3057\u305F",
       text
     }),
     signal: AbortSignal.timeout(1e4)
@@ -47,7 +47,7 @@ async function sendSchoolApprovalEmails(application, setupUrl, expiresAt, enviro
 }
 async function sendSchoolManagementEmail(application, setupUrl, expiresAt, environment = process.env, send = fetch) {
   const { apiKey, from } = getResendConfiguration(environment);
-  const recipients = [...new Map(
+  const recipients = application.source === "tutti" ? [application.tutti_admin_email || application.applicant_email] : [...new Map(
     [application.applicant_email, application.advisor_email].map((email) => [email.toLowerCase(), email])
   ).values()];
   const text = [
@@ -118,8 +118,21 @@ async function completeSchoolSetup(input) {
   return row ? {
     registrationId: row.registration_id,
     schoolName: row.school_name,
-    inviteId: row.invite_code_id
+    clubName: row.club_name,
+    source: row.source,
+    inviteId: row.invite_code_id,
+    maxUses: row.max_uses,
+    expiresAt: row.expires_at
   } : null;
+}
+async function inspectSchoolSetup(input) {
+  const { data, error } = await getSupabaseAdmin().rpc("matti_get_school_setup_info", {
+    p_challenge_id: input.challengeId,
+    p_token_hash: input.setupTokenHash
+  });
+  throwIfError(error, "school setup token inspection");
+  const row = Array.isArray(data) ? data[0] : data;
+  return row ? { schoolName: row.school_name, clubName: row.club_name, source: row.source } : null;
 }
 async function requestSchoolManagement(input) {
   const { data, error } = await getSupabaseAdmin().rpc("matti_request_school_management", {
@@ -163,6 +176,15 @@ async function updateSchoolRegistrationNotificationStatus(registrationId, status
   throwIfError(error, "school registration notification status update");
   if (!data) throw new Error("Supabase school registration notification status update failed: registration not found.");
 }
+async function rejectSupabaseSchoolRegistration(registrationId, decidedBy) {
+  const { data, error } = await getSupabaseAdmin().from("matti_school_registrations").update({
+    status: "rejected",
+    decided_at: (/* @__PURE__ */ new Date()).toISOString(),
+    decided_by: decidedBy
+  }).eq("id", registrationId).eq("status", "pending").select("id").maybeSingle();
+  throwIfError(error, "school registration rejection");
+  return Boolean(data);
+}
 
 // server/school-setup.ts
 var SCHOOL_SETUP_TOKEN_TTL_MS = 24 * 60 * 60 * 1e3;
@@ -177,36 +199,24 @@ var defaultApprovalDependencies = {
   environment: process.env,
   now: () => /* @__PURE__ */ new Date()
 };
-function schoolSetupUrl(token, challengeId, mode, environment) {
+function schoolSetupUrl(token, challengeId, mode, source, environment) {
   const configuredUrl = environment.MATTI_APP_URL;
   if (!configuredUrl) throw new Error("MATTI_APP_URL must be configured to send school setup emails.");
   const appUrl = new URL(configuredUrl);
   if (appUrl.protocol !== "https:" && !(appUrl.protocol === "http:" && ["localhost", "127.0.0.1"].includes(appUrl.hostname))) {
     throw new Error("MATTI_APP_URL must use HTTPS outside local development.");
   }
-  const setupUrl = new URL("/setup", appUrl);
+  const setupUrl = new URL(source === "tutti" && mode === "initialize" ? "/setup-passphrase" : "/setup", appUrl);
   setupUrl.searchParams.set("token", token);
   setupUrl.searchParams.set("challenge", challengeId);
   if (mode === "manage") setupUrl.searchParams.set("manage", "1");
   return setupUrl.toString();
 }
-function isSchoolSetupEmailConfigured(environment = process.env) {
-  if (!isSchoolApprovalEmailConfigured(environment)) return false;
-  try {
-    schoolSetupUrl("configuration-check", randomUUID2(), "initialize", environment);
-    return true;
-  } catch {
-    return false;
-  }
-}
 async function approveSchoolRegistrationAndNotify(registrationId, decidedBy, dependencies = defaultApprovalDependencies) {
-  if (!isSchoolSetupEmailConfigured(dependencies.environment)) {
-    throw new Error("Resend and MATTI_APP_URL must be configured to send school setup emails.");
-  }
   const setupToken = randomBytes(32).toString("base64url");
   const setupTokenId = randomUUID2();
   const expiresAt = schoolSetupTokenExpiry(dependencies.now());
-  const setupUrl = schoolSetupUrl(setupToken, setupTokenId, "initialize", dependencies.environment);
+  schoolSetupUrl(setupToken, setupTokenId, "initialize", "school", dependencies.environment);
   const approved = await dependencies.claim({
     registrationId,
     setupTokenHash: hashInviteCode(setupToken),
@@ -215,21 +225,31 @@ async function approveSchoolRegistrationAndNotify(registrationId, decidedBy, dep
     setupTokenId
   });
   if (!approved) return null;
+  const setupUrl = schoolSetupUrl(setupToken, setupTokenId, "initialize", approved.source, dependencies.environment);
+  const saveNotificationStatus = async (status) => {
+    try {
+      await dependencies.updateNotificationStatus(registrationId, status);
+    } catch (error) {
+      console.error(`Could not save school setup email ${status} status`, error);
+    }
+  };
+  if (!isSchoolApprovalEmailConfigured(dependencies.environment)) {
+    await saveNotificationStatus("failed");
+    return { expiresAt, setupUrl, emailStatus: "not_configured" };
+  }
   try {
     await dependencies.sendEmail(approved, setupUrl, expiresAt);
-    await dependencies.updateNotificationStatus(registrationId, "sent");
-    return { expiresAt };
+    await saveNotificationStatus("sent");
+    return { expiresAt, setupUrl, emailStatus: "sent" };
   } catch (error) {
-    try {
-      await dependencies.updateNotificationStatus(registrationId, "failed");
-    } catch (statusError) {
-      console.error("Could not save school setup email failure", statusError);
-    }
-    throw error;
+    console.error("School setup email delivery failed", error);
+    await saveNotificationStatus("failed");
+    return { expiresAt, setupUrl, emailStatus: "failed" };
   }
 }
 var defaultSetupDependencies = {
   initialize: completeSchoolSetup,
+  inspect: inspectSchoolSetup,
   requestManagement: requestSchoolManagement,
   manage: manageSchool,
   sendManagementEmail: (application, setupUrl, expiresAt) => sendSchoolManagementEmail(application, setupUrl, expiresAt),
@@ -243,6 +263,7 @@ var registrationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-
 var defaultDependencies = {
   environment: process.env,
   approve: (registrationId) => approveSchoolRegistrationAndNotify(registrationId, null),
+  reject: (registrationId) => rejectSupabaseSchoolRegistration(registrationId, null),
   send: fetch,
   now: Date.now
 };
@@ -294,6 +315,7 @@ async function editOriginalMessage(interaction, environment, send, title) {
   const message = interaction.message;
   if (!token || !channelId || !message?.id) throw new Error("Discord message edit configuration is incomplete.");
   const originalEmbed = message.embeds?.[0] || {};
+  const color = title.includes("\u627F\u8A8D\u6E08\u307F") ? 6465656 : title.includes("\u5374\u4E0B\u6E08\u307F") ? 12078147 : 12751962;
   const response = await send(`https://discord.com/api/v10/channels/${channelId}/messages/${message.id}`, {
     method: "PATCH",
     headers: {
@@ -302,7 +324,7 @@ async function editOriginalMessage(interaction, environment, send, title) {
     },
     body: JSON.stringify({
       allowed_mentions: { parse: [] },
-      embeds: [{ ...originalEmbed, title, color: title.includes("\u627F\u8A8D\u6E08\u307F") ? 6465656 : 12751962 }],
+      embeds: [{ ...originalEmbed, title, color }],
       components: []
     }),
     signal: AbortSignal.timeout(1e4)
@@ -356,13 +378,9 @@ async function discordInteractionsHandler(request, response, dependencies = defa
     interactionResponse(response, 200, ephemeralMessage("\u7533\u8ACB\u901A\u77E5\u306E\u8A2D\u5B9A\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002"));
     return;
   }
-  if (!isSchoolSetupEmailConfigured(environment)) {
-    interactionResponse(response, 200, ephemeralMessage("\u627F\u8A8D\u30E1\u30FC\u30EB\u9001\u4FE1\u306E\u8A2D\u5B9A\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002"));
-    return;
-  }
   const customId = interaction.data?.custom_id || "";
-  const match = /^school-approve:(.+)$/u.exec(customId);
-  if (!match || !registrationIdPattern.test(match[1])) {
+  const match = /^school-(approve|reject):(.+)$/u.exec(customId);
+  if (!match || !registrationIdPattern.test(match[2])) {
     interactionResponse(response, 200, ephemeralMessage("\u7533\u8ACBID\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093\u3002"));
     return;
   }
@@ -387,22 +405,68 @@ async function discordInteractionsHandler(request, response, dependencies = defa
     return;
   }
   try {
-    const approved = await dependencies.approve(match[1]);
-    await editOriginalMessage(
-      interaction,
-      environment,
-      dependencies.send,
-      approved ? "\u5B66\u6821\u767B\u9332\u7533\u8ACB - \u627F\u8A8D\u6E08\u307F" : "\u5B66\u6821\u767B\u9332\u7533\u8ACB - \u5BFE\u5FDC\u6E08\u307F"
-    );
+    if (match[1] === "reject") {
+      const rejected = await dependencies.reject(match[2]);
+      await editOriginalMessageSafely(
+        interaction,
+        environment,
+        dependencies.send,
+        rejected ? "\u5B66\u6821\u767B\u9332\u7533\u8ACB - \u5374\u4E0B\u6E08\u307F" : "\u5B66\u6821\u767B\u9332\u7533\u8ACB - \u5BFE\u5FDC\u6E08\u307F"
+      );
+      await sendEphemeralFollowupSafely(
+        interaction,
+        dependencies.send,
+        rejected ? "\u7533\u8ACB\u3092\u5374\u4E0B\u3057\u307E\u3057\u305F\u3002" : "\u7533\u8ACB\u306F\u672A\u5BFE\u5FDC\u3067\u306F\u306A\u3044\u304B\u3001\u3059\u3067\u306B\u51E6\u7406\u3055\u308C\u3066\u3044\u307E\u3059\u3002"
+      );
+    } else {
+      const approved = await dependencies.approve(match[2]);
+      await editOriginalMessageSafely(
+        interaction,
+        environment,
+        dependencies.send,
+        approved ? "\u5B66\u6821\u767B\u9332\u7533\u8ACB - \u627F\u8A8D\u6E08\u307F" : "\u5B66\u6821\u767B\u9332\u7533\u8ACB - \u5BFE\u5FDC\u6E08\u307F"
+      );
+      if (approved) {
+        const mailStatus = approved.emailStatus === "sent" ? "\u767B\u9332\u5148\u30E1\u30FC\u30EB\u30A2\u30C9\u30EC\u30B9\u3078\u8A2D\u5B9AURL\u3092\u9001\u4FE1\u3057\u307E\u3057\u305F\u3002" : approved.emailStatus === "failed" ? "\u30E1\u30FC\u30EB\u9001\u4FE1\u306B\u5931\u6557\u3057\u307E\u3057\u305F\u3002\u6B21\u306EURL\u3092\u7BA1\u7406\u8005\u3078\u624B\u52D5\u3067\u9001\u3063\u3066\u304F\u3060\u3055\u3044\u3002" : "\u30E1\u30FC\u30EB\u8A2D\u5B9A\u304C\u306A\u3044\u305F\u3081\u3001\u6B21\u306EURL\u3092\u7BA1\u7406\u8005\u3078\u624B\u52D5\u3067\u9001\u3063\u3066\u304F\u3060\u3055\u3044\u3002";
+        await sendEphemeralFollowupSafely(
+          interaction,
+          dependencies.send,
+          `\u7533\u8ACB\u3092\u627F\u8A8D\u3057\u307E\u3057\u305F\u3002${mailStatus}
+${approved.setupUrl}`
+        );
+      } else {
+        await sendEphemeralFollowupSafely(interaction, dependencies.send, "\u7533\u8ACB\u306F\u672A\u5BFE\u5FDC\u3067\u306F\u306A\u3044\u304B\u3001\u3059\u3067\u306B\u51E6\u7406\u3055\u308C\u3066\u3044\u307E\u3059\u3002");
+      }
+    }
   } catch (error) {
     console.error("Discord school registration approval failed", error);
-    try {
-      await editOriginalMessage(interaction, environment, dependencies.send, "\u5B66\u6821\u767B\u9332\u7533\u8ACB - \u8981\u78BA\u8A8D");
-    } catch (editError) {
-      console.error("Discord school registration message could not be disabled", editError);
-    }
+    await sendEphemeralFollowupSafely(interaction, dependencies.send, "\u7533\u8ACB\u3092\u51E6\u7406\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u8A2D\u5B9A\u3092\u78BA\u8A8D\u3057\u3066\u304B\u3089\u518D\u8A66\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
   }
   interactionResponse(response, 200, { ok: true });
+}
+async function sendEphemeralFollowup(interaction, send, content) {
+  if (!interaction.application_id || !interaction.token) throw new Error("Discord interaction follow-up configuration is incomplete.");
+  const response = await send(`https://discord.com/api/v10/webhooks/${interaction.application_id}/${interaction.token}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content, flags: 64, allowed_mentions: { parse: [] } }),
+    signal: AbortSignal.timeout(1e4)
+  });
+  if (!response.ok) throw new Error(`Discord interaction follow-up failed with status ${response.status}.`);
+}
+async function sendEphemeralFollowupSafely(interaction, send, content) {
+  try {
+    await sendEphemeralFollowup(interaction, send, content);
+  } catch (error) {
+    console.error("Discord school registration result could not be sent", error);
+  }
+}
+async function editOriginalMessageSafely(interaction, environment, send, title) {
+  try {
+    await editOriginalMessage(interaction, environment, send, title);
+  } catch (error) {
+    console.error("Discord school registration message could not be updated", error);
+  }
 }
 var config = { api: { bodyParser: false } };
 var discord_interactions_default = discordInteractionsHandler;
