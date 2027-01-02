@@ -1372,17 +1372,29 @@ function MattiApp() {
   const [position, setPosition] = useState<Position>({ x: 48, y: 59 });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sittingTableId, setSittingTableId] = useState<string | null>(null);
-  const [joystick, setJoystick] = useState<Direction>({ x: 0, y: 0 });
   const [isMoving, setIsMoving] = useState(false);
   const [facing, setFacing] = useState<AvatarDirection>("down");
   const [walkTarget, setWalkTarget] = useState<Position | null>(null);
   const [departureNotice, setDepartureNotice] = useState<string | null>(null);
+  const joystickVector = useRef<Direction>({ x: 0, y: 0 });
+  const joystickKnob = useRef<HTMLSpanElement>(null);
+  const walkTargetRef = useRef(walkTarget);
+  const positionRef = useRef(position);
   const keys = useRef(new Set<string>());
   const { room, setRoom, messages, players, socket, appendMessage, replaceHistory } = useRoom(token, setUser);
   const selectedTable = room?.tables.find((table) => table.id === selectedId) || null;
   const presenceSnapshot = useRef({ position, facing, sittingTableId });
   const initialPositionSynced = useRef(false);
   presenceSnapshot.current = { position, facing, sittingTableId };
+  positionRef.current = position;
+  walkTargetRef.current = walkTarget;
+
+  function writeJoystickDirection(direction: Direction) {
+    joystickVector.current = direction;
+    if (joystickKnob.current) {
+      joystickKnob.current.style.transform = `translate3d(${direction.x * 20}px, ${direction.y * 20}px, 0)`;
+    }
+  }
 
   useEffect(() => {
     initialPositionSynced.current = false;
@@ -1460,7 +1472,8 @@ function MattiApp() {
       socket.current?.emit("table:leave");
       setSelectedId(null);
       setSittingTableId(null);
-      setJoystick({ x: 0, y: 0 });
+      writeJoystickDirection({ x: 0, y: 0 });
+      walkTargetRef.current = null;
       setWalkTarget(null);
       keys.current.clear();
       leave();
@@ -1476,6 +1489,7 @@ function MattiApp() {
         if (screen !== "cafe") return;
         if ((event.target as HTMLElement).tagName === "INPUT" || (event.target as HTMLElement).tagName === "TEXTAREA") return;
         event.preventDefault(); keys.current.add(key);
+        walkTargetRef.current = null;
         setWalkTarget(null);
         if (selectedId || sittingTableId) {
           const sittingTable = room?.tables.find((table) => table.id === sittingTableId);
@@ -1493,40 +1507,62 @@ function MattiApp() {
   }, [screen, selectedId, sittingTableId, position, room, socket]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      const direction = { ...joystick };
+    if (screen !== "cafe" || !room?.open) {
+      setIsMoving(false);
+      return;
+    }
+    let frame = 0;
+    let previousTime = 0;
+    let socketElapsed = 75;
+    const moveFrame = (time: number) => {
+      const elapsed = previousTime ? Math.min(time - previousTime, 100) : 0;
+      previousTime = time;
+      const direction = { ...joystickVector.current };
       for (const key of keys.current) {
         if (key === "w" || key === "arrowup") direction.y -= 1;
         if (key === "s" || key === "arrowdown") direction.y += 1;
         if (key === "a" || key === "arrowleft") direction.x -= 1;
         if (key === "d" || key === "arrowright") direction.x += 1;
       }
+      const walkTarget = walkTargetRef.current;
+      const position = positionRef.current;
       if (!direction.x && !direction.y && walkTarget) {
         const dx = walkTarget.x - position.x;
         const dy = walkTarget.y - position.y;
         const distance = Math.hypot(dx, dy);
         if (distance <= 1.5) {
+          walkTargetRef.current = null;
           setWalkTarget(null);
-          return;
+        } else {
+          direction.x = dx / distance;
+          direction.y = dy / distance;
         }
-        direction.x = dx / distance;
-        direction.y = dy / distance;
       }
       const magnitude = Math.hypot(direction.x, direction.y);
-      setIsMoving(Boolean(room?.open) && magnitude > 0);
-      if (!room?.open) return;
-      if (magnitude) {
+      setIsMoving(magnitude > 0);
+      if (magnitude && elapsed > 0) {
         const dx = direction.x / magnitude;
         const dy = direction.y / magnitude;
         setFacing(Math.abs(dx) > Math.abs(dy) ? dx < 0 ? "left" : "right" : dy < 0 ? "up" : "down");
-        socket.current?.emit("player:move", { x: dx, y: dy });
-        const nextPosition = moveRoomPosition(position, { x: dx * 1.5, y: dy * 1.5 }, room?.tables);
-        if (nextPosition.x === position.x && nextPosition.y === position.y) setWalkTarget(null);
-        else setPosition(nextPosition);
+        socketElapsed += elapsed;
+        if (socketElapsed >= 75) {
+          socket.current?.emit("player:move", { x: dx, y: dy });
+          socketElapsed %= 75;
+        }
+        const nextPosition = moveRoomPosition(position, { x: dx * 1.5 * elapsed / 75, y: dy * 1.5 * elapsed / 75 }, room.tables);
+        if (nextPosition.x === position.x && nextPosition.y === position.y) {
+          walkTargetRef.current = null;
+          setWalkTarget(null);
+        } else {
+          positionRef.current = nextPosition;
+          setPosition(nextPosition);
+        }
       }
-    }, 75);
-    return () => window.clearInterval(timer);
-  }, [joystick, walkTarget, position, socket, room?.open]);
+      frame = window.requestAnimationFrame(moveFrame);
+    };
+    frame = window.requestAnimationFrame(moveFrame);
+    return () => window.cancelAnimationFrame(frame);
+  }, [screen, socket, room?.open, room?.tables]);
 
   function join(nextToken: string, nextUser: User) {
     localStorage.setItem("matti-session", nextToken);
@@ -1542,6 +1578,9 @@ function MattiApp() {
   }
 
   function leave() {
+    writeJoystickDirection({ x: 0, y: 0 });
+    walkTargetRef.current = null;
+    keys.current.clear();
     if (token) {
       void request("/api/logout", token, { method: "POST" }).catch((error: unknown) => {
         console.error("Could not revoke the current session", error);
@@ -1555,7 +1594,8 @@ function MattiApp() {
 
   function updateDirection(event: PointerEvent<HTMLButtonElement>) {
     event.currentTarget.setPointerCapture(event.pointerId);
-    setJoystick(getJoystickDirection(event));
+    writeJoystickDirection(getJoystickDirection(event));
+    walkTargetRef.current = null;
     setWalkTarget(null);
     const sittingTable = room?.tables.find((table) => table.id === sittingTableId);
     if (sittingTable) setPosition(getTableExitPosition(position, sittingTable, room?.tables));
@@ -1579,7 +1619,7 @@ function MattiApp() {
     socket.current?.emit("table:leave");
   }
 
-  function stopMoving() { setJoystick({ x: 0, y: 0 }); }
+  function stopMoving() { writeJoystickDirection({ x: 0, y: 0 }); }
 
   if (!token || !user) return <>
     <JoinScreen onJoin={join} />
@@ -1635,10 +1675,10 @@ function MattiApp() {
           onPointerDown={updateDirection}
           onPointerMove={(event) => {
             if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-            setJoystick(getJoystickDirection(event));
+            writeJoystickDirection(getJoystickDirection(event));
           }}
           onPointerUp={stopMoving} onPointerCancel={stopMoving} onLostPointerCapture={stopMoving}
-          aria-label="移動ジョイスティック"><span style={{ transform: `translate(${joystick.x * 20}px, ${joystick.y * 20}px)` }} /></button>}
+          aria-label="移動ジョイスティック"><span ref={joystickKnob} /></button>}
         <div className="move-hint">WASD / 矢印キー で移動</div>
         <button
           type="button"
