@@ -113,6 +113,16 @@ export interface SchoolSetupProfile {
 export interface RoomOverrideRow {
   action: "open" | "close";
   expiresAt: string;
+  startsAt?: string;
+}
+
+export interface RoomPatrolOverrideRow extends RoomOverrideRow {
+  target: string;
+}
+
+export interface RoomPatrolPresenceRow {
+  school_name: string;
+  sitting_table_id: string | null;
 }
 
 const inviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
@@ -827,12 +837,51 @@ export async function findSchoolNameByRegistrationId(registrationId: string): Pr
 
 export async function getRoomOverride(target: string): Promise<RoomOverrideRow | null> {
   const { data, error } = await getSupabaseAdmin().from("matti_room_overrides")
-    .select("action,expires_at")
+    .select("action,expires_at,updated_at")
     .eq("target_key", target)
     .gt("expires_at", new Date().toISOString())
     .maybeSingle();
   throwIfError(error, "room override lookup");
-  return data ? { action: data.action, expiresAt: data.expires_at } : null;
+  return data ? { action: data.action, expiresAt: data.expires_at, startsAt: data.updated_at } : null;
+}
+
+export async function getSupabaseRoomPatrolOverrides(): Promise<RoomPatrolOverrideRow[]> {
+  const { data, error } = await getSupabaseAdmin().from("matti_room_overrides")
+    .select("target_key,action,expires_at,updated_at")
+    .gt("expires_at", new Date().toISOString());
+  throwIfError(error, "room patrol override load");
+  return (data || []).map((row) => ({
+    target: row.target_key,
+    action: row.action,
+    expiresAt: row.expires_at,
+    startsAt: row.updated_at
+  }));
+}
+
+export async function getSupabaseRoomPatrolPresence(cutoff: string): Promise<RoomPatrolPresenceRow[]> {
+  const { data, error } = await getSupabaseAdmin().from("matti_room_presence")
+    .select("school_name,sitting_table_id")
+    .gt("updated_at", cutoff);
+  throwIfError(error, "room patrol presence load");
+  return data || [];
+}
+
+export async function claimSupabaseRoomPatrolSlot(slotKey: string): Promise<boolean> {
+  const { error } = await getSupabaseAdmin().from("matti_room_patrol_slots")
+    .insert({ slot_key: slotKey });
+  if (error?.code === "23505") return false;
+  throwIfError(error, "room patrol slot claim");
+  return true;
+}
+
+export async function updateSupabaseRoomPatrolSlot(
+  slotKey: string,
+  status: "sent" | "failed"
+): Promise<void> {
+  const { error } = await getSupabaseAdmin().from("matti_room_patrol_slots")
+    .update({ status, sent_at: status === "sent" ? new Date().toISOString() : null })
+    .eq("slot_key", slotKey);
+  throwIfError(error, "room patrol slot update");
 }
 
 export async function upsertRoomOverride(input: {

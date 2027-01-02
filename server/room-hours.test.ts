@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isRoomOpenFor, type RoomOverride } from "./room-hours.ts";
+import { getScheduledRoomOpeningStart, isRoomOpenFor, type RoomOverride } from "./room-hours.ts";
+
+test("scheduled opening starts at 20:30 Tokyo time on Wednesdays and Saturdays", () => {
+  assert.equal(getScheduledRoomOpeningStart(new Date("2027-01-06T11:30:00.000Z"))?.toISOString(), "2027-01-06T11:30:00.000Z");
+  assert.equal(getScheduledRoomOpeningStart(new Date("2027-01-06T12:30:00.000Z")), null);
+  assert.equal(getScheduledRoomOpeningStart(new Date("2027-01-07T11:30:00.000Z")), null);
+  assert.equal(getScheduledRoomOpeningStart(new Date("2027-01-06T11:30:00.000Z"), true)?.toISOString(), "2027-01-05T15:00:00.000Z");
+});
 
 test("a school override opens only that school", async () => {
   const overrides = new Map<string, RoomOverride>([

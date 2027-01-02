@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import cors from "cors";
 import { Server } from "socket.io";
 import { makeConversationSummary, makePatrolSummary } from "./ai.ts";
+import { roomPatrolHandler } from "./room-patrol-handler.ts";
+import { runRoomPatrol } from "./room-patrol.ts";
 import { getTableExitPosition, getTableSeatPosition, moveRoomPosition } from "../src/room-geometry.ts";
 import { adminRoomOverrideHandler } from "./admin-room-override.ts";
 import { joinHandler } from "./join-handler.ts";
@@ -379,6 +381,12 @@ app.post("/api/admin-room-override", (req, res) => adminRoomOverrideHandler(req,
     checkRoomLifecycle();
     broadcastState();
   }
+}));
+app.get("/api/room-patrol", (req, res) => roomPatrolHandler(req, res, {
+  run: () => runRoomPatrol({
+    emergencyClosed: () => roomShutdown,
+    alwaysOpen: () => alwaysOpen
+  })
 }));
 
 app.post("/api/join", (req, res) => joinHandler(req, res, {
@@ -1142,6 +1150,18 @@ async function runPatrol(): Promise<void> {
 }
 
 setInterval(() => void runPatrol(), 15 * 60 * 1000).unref();
+if (process.env.DISCORD_WEBHOOK_URL) {
+  setInterval(() => {
+    void runRoomPatrol({
+      emergencyClosed: () => roomShutdown,
+      alwaysOpen: () => alwaysOpen
+    }).catch((error: unknown) => {
+      console.error("Scheduled room patrol failed", error);
+    });
+  }, 60 * 1000).unref();
+} else {
+  console.warn("DISCORD_WEBHOOK_URL is not configured; scheduled room patrol is disabled.");
+}
 setInterval(checkRoomLifecycle, 15 * 1000).unref();
 
 if (process.env.NODE_ENV === "production") {

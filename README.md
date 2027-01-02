@@ -7,6 +7,7 @@
 ```text
 src/                         React + TypeScript + Vite（画面・Canvas・Socket.IO client）
 server/index.ts              Express API、Socket.IO、インメモリ状態、定期パトロール
+server/room-patrol.ts        プレゼンス集計、AI状況要約、Embed送信・重複防止
 server/safety.ts             PII/NGワードの同期遮断、AIプロンプト
 server/ai.ts                 OpenAI互換APIによる話題看板・状況要約
 server/store.ts              デモ状態・招待/セッション/投稿管理
@@ -23,11 +24,12 @@ db/supabase_migration.sql    既存Supabaseテーブルへの追加・RLS・認�
 - 初回登録は招待コード（期限/利用上限/学校紐付け）と部内合言葉を検証し、ニックネーム・パート・色を登録します。登録済みユーザーは学校名・ニックネーム・組織の合言葉でログインし、既存プロフィールと新しいセッションを引き継ぎます。個人メール等のアカウント登録やDMはありません。年度は`fiscalYear`として記録します。
 - ログイン画面から学校登録またはTutti連携の申請ができます。Tutti申請は学校名・部活名・Tutti管理者登録メールをSupabaseへ保存し、設定されていればDiscordへ承認／却下ボタン付き通知を送ります。運営者はDiscordとSupabaseで申請内容を確認します。Discord通知が失敗しても保存済み申請として受付を続けます。
 - Discordの承認ボタン（および運営権限の顧問ページ）から申請を一度だけ承認できます。24時間有効の設定URLを登録先メールへResendで送信し、メール未設定・送信失敗時はDiscordのエフェメラル応答に手動共有用URLを表示します。Tutti管理者は専用ページで部内合言葉を設定し、最大10,000回・10年間有効のTutti招待コードを発行します。設定用トークンは合言葉と招待コードの発行を一つのDB処理で完了すると同時に使用済みになります。
-- Vercelのビルドコマンドは`vercel.json`で`npm run vercel-build`に固定しています。このスクリプトはAPI生成後に`tsc`とViteを直接1回ずつ実行します。API関数は8つで、チャット・黒板・位置・投票・名刺・通報・ミュートは`/api/community?route=...`に集約します。残るルート（`/api/join`、`/api/login`、`/api/state`、`/api/admin-room-override`、`/api/school-registration`、`/api/discord-interactions`、`/api/school-setup`）と合わせ、`npm run bundle:vercel-api`で生成した`api/*.js`はGit管理します。`/api/discord-interactions`をDiscordアプリのInteractions Endpoint URLに設定してください。Vercel Project Settingsのサーバー環境変数に`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`ADMIN_OVERRIDE_KEY`、`DISCORD_BOT_TOKEN`、`DISCORD_CHANNEL_ID`、`DISCORD_PUBLIC_KEY`、`DISCORD_ADMIN_USER_ID`、`MATTI_APP_URL`、`RESEND_API_KEY`、`RESEND_FROM_EMAIL`を設定します。`ADMIN_OVERRIDE_KEY`は十分に長いランダム値にし、`VITE_`変数やクライアントコードに置かないでください。`VITE_API_URL`は設定しないでください。`npm start`/`npm run dev:server`は同じAPI実装をExpress経由で起動し、Codespacesではポート3001をprivateで転送します。
+- Vercelのビルドコマンドは`vercel.json`で`npm run vercel-build`に固定しています。このスクリプトはAPI生成後に`tsc`とViteを直接1回ずつ実行します。チャット・黒板・位置・投票・名刺・通報・ミュートは`/api/community?route=...`に集約します。個別ルート（`/api/join`、`/api/login`、`/api/state`、`/api/admin-room-override`、`/api/school-registration`、`/api/discord-interactions`、`/api/school-setup`、`/api/room-patrol`）と合わせ、`npm run bundle:vercel-api`で生成した`api/*.js`はGit管理します。`/api/discord-interactions`をDiscordアプリのInteractions Endpoint URLに設定してください。Vercel Project Settingsのサーバー環境変数に`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`ADMIN_OVERRIDE_KEY`、`DISCORD_WEBHOOK_URL`、`CRON_SECRET`、`DISCORD_BOT_TOKEN`、`DISCORD_CHANNEL_ID`、`DISCORD_PUBLIC_KEY`、`DISCORD_ADMIN_USER_ID`、`MATTI_APP_URL`、`RESEND_API_KEY`、`RESEND_FROM_EMAIL`を設定します。`ADMIN_OVERRIDE_KEY`、`DISCORD_WEBHOOK_URL`、`CRON_SECRET`は十分に長いランダム値を使い、`VITE_`変数やクライアントコードに置かないでください。`VITE_API_URL`は設定しないでください。`npm start`/`npm run dev:server`は同じAPI実装をExpress経由で起動し、Codespacesではポート3001をprivateで転送します。
 - 顧問ページはDBの`admin`ロールだけが閲覧できます。招待コードは曖昧文字を避けて生成し、SHA-256ハッシュのみを保存、発行直後だけ平文を表示します。停止は新規入室を拒否し、既存セッションは期限まで維持します。通報とPIIをマスキングしたフィルター/AI警告ログを顧問ページに表示します。
 - 既定の営業日時は水・土の20:30–21:30（サーバー時間）。開室中であることと、参加者の操作をサーバーで認可します。管理者招待のユーザーは常時開室を切替できます。
 - 発言ごとにPII/NGワードを同期検査します。テーブルの公開話題看板は、5件以上の新着発言かつ前回更新から60秒以上で更新され、監視サマリーとはデータ経路・表示とも別です。
 - 15分ごとの監視要約は運営Webhookにのみ送信します。OpenAIキー未設定時はAI生成をスキップし、看板は固定のお題カードを維持します。
+- 部室パトロールは毎分、開室開始から5・20・35・50分の枠を確認し、直近15秒以内のSupabaseプレゼンスを集計してEmbedを送信します。送信枠はSupabaseに記録してExpress/Vercel間の重複を防ぎ、個人情報・生ログは送信しません。`DISCORD_WEBHOOK_URL`と`CRON_SECRET`はサーバー環境変数に設定し、Supabaseマイグレーションを再適用してください。
 - 連絡先フィルターはNFKC正規化と文脈判定を行い、判定用LLMが利用できない場合はSNS等の曖昧な投稿を通しません。サーバーは年度・セッション期限・営業時間・ミュート・サーバー側の位置を操作ごとに検証します。部長/運営ロールは招待からサーバーセッションに紐づき、画面上のキャッシュは権限の根拠にしません。
 - 営業終了、日本時間の日付変更、サーバー起動時にチャット履歴と話題看板をインメモリおよびSupabaseから消去します。リアルタイム遮断・通報・AI警告の抜粋はPIIを伏せて運営Webhookに送ります。Webhook未設定時は外部記録されません。
 - Supabase RPC `matti_join_with_invite()` は招待の有効状態・期限・利用上限を原子的に確認し、利用数更新・プロフィール作成・セッション発行をまとめて実施します。`POST /api/login`は学校名とニックネームで既存プロフィールを特定し、紐づく招待または学校の合言葉ハッシュを検証して新しいセッションを発行します。同じ学校内でプロフィールが重複する場合はログインを拒否します。`matti_validate_session()` は各REST要求、Socket.IO接続、参加・着席・発言などの保護対象イベントでトークン期限・年度を検証します。招待停止は新規入室のみを止め、既存セッションは期限まで有効です。
@@ -48,6 +50,7 @@ db/supabase_migration.sql    既存Supabaseテーブルへの追加・RLS・認�
 | `matti_http_chat_messages` | Vercel HTTPチャット履歴 |
 | `matti_board_posts` | 3日間掲示する対バン募集 |
 | `matti_room_presence` | オンラインプレイヤーの位置・着席状態 |
+| `matti_room_patrol_slots` | パトロール送信枠の重複防止・結果記録 |
 | `matti_poll_votes` | テーブルごとの2択投票 |
 | `matti_room_overrides` | 学校別または全体の一時開閉状態と有効期限 |
 | `matti_school_registrations` | 学校／Tutti登録申請、Tutti管理者メール、審査状態、承認者、登録用URL送信状態 |
@@ -59,6 +62,7 @@ db/supabase_migration.sql    既存Supabaseテーブルへの追加・RLS・認�
 ## 3. 環境変数
 
 `.env.example`に`SUPABASE_URL`とサーバー専用`SUPABASE_SERVICE_ROLE_KEY`を設定してください。オーナー専用の臨時開閉APIには秘密情報`ADMIN_OVERRIDE_KEY`が必須です。十分に長いランダム値を使い、未設定時はAPIが拒否します。Anon key、Discord Bot credentials、`RESEND_API_KEY`などの秘密情報を`VITE_`変数に置かないでください。承認URLを生成するには`MATTI_APP_URL`が必要です。メール自動送信には`RESEND_API_KEY`と`RESEND_FROM_EMAIL`を設定してください。未設定または送信失敗時はDiscordのエフェメラル応答にURLを表示します。DiscordにはBotの`DISCORD_BOT_TOKEN`、投稿先の`DISCORD_CHANNEL_ID`、Interactions署名検証用の`DISCORD_PUBLIC_KEY`、操作を許可するDiscordユーザーIDの`DISCORD_ADMIN_USER_ID`を設定します。初期招待は`INVITE_CODE`、`ROOM_PASSPHRASE`、`INVITE_SCHOOL`、`INVITE_ROLE`、`INVITE_MAX_USES`、`INVITE_EXPIRES_AT`を設定して`npm run invite:create`で登録できます。顧問ページの招待発行にはDBの管理者ロールが必要です。招待コード・合言葉はそれぞれ20文字・16文字以上のランダム値を使ってください。
+自動パトロールには`DISCORD_WEBHOOK_URL`と`CRON_SECRET`も設定します。Vercelでは`vercel.json`の毎分Cronが`/api/room-patrol`を呼び出し、`CRON_SECRET`で認証します。Expressでは同じ処理をプロセス内タイマーで実行します。どちらもSupabaseの送信枠記録を共有するため、両環境が同時稼働しても同じ枠は二重送信されません。
 
 ### 臨時開閉API
 

@@ -179,6 +179,14 @@ CREATE TABLE IF NOT EXISTS public.matti_room_overrides (
 CREATE INDEX IF NOT EXISTS matti_room_overrides_expires_at_idx
   ON public.matti_room_overrides(expires_at);
 
+CREATE TABLE IF NOT EXISTS public.matti_room_patrol_slots (
+  slot_key TEXT PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'claimed'
+    CHECK (status IN ('claimed', 'sent', 'failed')),
+  claimed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at TIMESTAMPTZ
+);
+
 CREATE TABLE IF NOT EXISTS public.matti_school_registrations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   source TEXT NOT NULL DEFAULT 'school'
@@ -970,6 +978,7 @@ DECLARE
     'matti_room_presence',
     'matti_poll_votes',
     'matti_room_overrides',
+    'matti_room_patrol_slots',
     'matti_school_registrations',
     'matti_school_setup_tokens',
     'matti_school_settings',

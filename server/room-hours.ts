@@ -15,9 +15,22 @@ export function isWithinRoomHours(date = new Date()): boolean {
 export interface RoomOverride {
   action: "open" | "close";
   expiresAt: string;
+  startsAt?: string;
 }
 
 export type RoomOverrideLookup = (target: string) => Promise<RoomOverride | null>;
+
+export function getEffectiveRoomOverride(
+  schoolName: string,
+  overrides: ReadonlyMap<string, RoomOverride>,
+  now = new Date()
+): RoomOverride | null {
+  for (const target of [`school:${schoolName}`, "all"]) {
+    const override = overrides.get(target);
+    if (override && Date.parse(override.expiresAt) > now.getTime()) return override;
+  }
+  return null;
+}
 
 export async function isRoomOpenFor(
   schoolName: string,
@@ -25,16 +38,35 @@ export async function isRoomOpenFor(
   fallbackOpen: () => boolean,
   now = new Date()
 ): Promise<boolean> {
-  const overrides = [
-    await lookup(`school:${schoolName}`),
-    await lookup("all")
-  ];
-  for (const override of overrides) {
-    if (override && Date.parse(override.expiresAt) > now.getTime()) {
-      return override.action === "open";
-    }
-  }
-  return fallbackOpen();
+  const overrides = new Map<string, RoomOverride>();
+  const [schoolOverride, globalOverride] = await Promise.all([
+    lookup(`school:${schoolName}`),
+    lookup("all")
+  ]);
+  if (schoolOverride) overrides.set(`school:${schoolName}`, schoolOverride);
+  if (globalOverride) overrides.set("all", globalOverride);
+  const override = getEffectiveRoomOverride(schoolName, overrides, now);
+  return override ? override.action === "open" : fallbackOpen();
+}
+
+function tokyoDate(date: Date): Date {
+  return new Date(date.getTime() + 9 * 60 * 60 * 1000);
+}
+
+function tokyoMidnightUtc(date: Date): Date {
+  const tokyo = tokyoDate(date);
+  return new Date(Date.UTC(tokyo.getUTCFullYear(), tokyo.getUTCMonth(), tokyo.getUTCDate()) - 9 * 60 * 60 * 1000);
+}
+
+export function getScheduledRoomOpeningStart(date = new Date(), alwaysOpen = false): Date | null {
+  const tokyo = tokyoDate(date);
+  const midnight = tokyoMidnightUtc(date);
+  if (alwaysOpen) return midnight;
+
+  const weekday = tokyo.getUTCDay();
+  const opening = new Date(midnight.getTime() + (20 * 60 + 30) * 60 * 1000);
+  const closing = new Date(opening.getTime() + 60 * 60 * 1000);
+  return (weekday === 3 || weekday === 6) && date >= opening && date < closing ? opening : null;
 }
 
 export function createRoomOverrideCache(lookup: RoomOverrideLookup, ttlMs = 1_000): {

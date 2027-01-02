@@ -125,9 +125,9 @@ async function getSupabasePollVotes() {
   return data || [];
 }
 async function getRoomOverride(target) {
-  const { data, error } = await getSupabaseAdmin().from("matti_room_overrides").select("action,expires_at").eq("target_key", target).gt("expires_at", (/* @__PURE__ */ new Date()).toISOString()).maybeSingle();
+  const { data, error } = await getSupabaseAdmin().from("matti_room_overrides").select("action,expires_at,updated_at").eq("target_key", target).gt("expires_at", (/* @__PURE__ */ new Date()).toISOString()).maybeSingle();
   throwIfError(error, "room override lookup");
-  return data ? { action: data.action, expiresAt: data.expires_at } : null;
+  return data ? { action: data.action, expiresAt: data.expires_at, startsAt: data.updated_at } : null;
 }
 
 // server/room-hours.ts
@@ -143,17 +143,23 @@ function isWithinRoomHours(date = /* @__PURE__ */ new Date()) {
   const minute = Number(values.hour) * 60 + Number(values.minute);
   return (values.weekday === "Wed" || values.weekday === "Sat") && minute >= 20 * 60 + 30 && minute < 21 * 60 + 30;
 }
-async function isRoomOpenFor(schoolName, lookup, fallbackOpen, now = /* @__PURE__ */ new Date()) {
-  const overrides = [
-    await lookup(`school:${schoolName}`),
-    await lookup("all")
-  ];
-  for (const override of overrides) {
-    if (override && Date.parse(override.expiresAt) > now.getTime()) {
-      return override.action === "open";
-    }
+function getEffectiveRoomOverride(schoolName, overrides, now = /* @__PURE__ */ new Date()) {
+  for (const target of [`school:${schoolName}`, "all"]) {
+    const override = overrides.get(target);
+    if (override && Date.parse(override.expiresAt) > now.getTime()) return override;
   }
-  return fallbackOpen();
+  return null;
+}
+async function isRoomOpenFor(schoolName, lookup, fallbackOpen, now = /* @__PURE__ */ new Date()) {
+  const overrides = /* @__PURE__ */ new Map();
+  const [schoolOverride, globalOverride] = await Promise.all([
+    lookup(`school:${schoolName}`),
+    lookup("all")
+  ]);
+  if (schoolOverride) overrides.set(`school:${schoolName}`, schoolOverride);
+  if (globalOverride) overrides.set("all", globalOverride);
+  const override = getEffectiveRoomOverride(schoolName, overrides, now);
+  return override ? override.action === "open" : fallbackOpen();
 }
 
 // server/room-state-handler.ts
