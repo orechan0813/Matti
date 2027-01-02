@@ -187,6 +187,15 @@ CREATE TABLE IF NOT EXISTS public.matti_room_patrol_slots (
   sent_at TIMESTAMPTZ
 );
 
+INSERT INTO public.matti_room_patrol_slots (slot_key, status, claimed_at, sent_at)
+VALUES (
+  'poll-interval',
+  'sent',
+  '1970-01-01 00:00:00+00',
+  '1970-01-01 00:00:00+00'
+)
+ON CONFLICT (slot_key) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS public.matti_school_registrations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   source TEXT NOT NULL DEFAULT 'school'

@@ -94,6 +94,7 @@ async function loginWithPassphrase(input) {
   throwIfError(sessionError, "login session creation");
   return { user: toUser(profile), expiresAt };
 }
+var ROOM_PATROL_INTERVAL_MS = 15 * 6e4;
 
 // server/login-handler.ts
 var defaultDependencies = {

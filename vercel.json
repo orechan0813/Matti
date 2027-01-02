@@ -9,16 +9,5 @@
       "source": "/setup-passphrase",
       "destination": "/index.html"
     }
-  ],
-  "crons": [
-    {
-      "path": "/api/room-patrol",
-      "schedule": "* * * * *"
-    }
-  ],
-  "functions": {
-    "api/room-patrol.js": {
-      "maxDuration": 30
-    }
-  }
+  ]
 }

@@ -185,6 +185,7 @@ async function updateSchoolRegistrationNotificationStatus(registrationId, status
   throwIfError(error, "school registration notification status update");
   if (!data) throw new Error("Supabase school registration notification status update failed: registration not found.");
 }
+var ROOM_PATROL_INTERVAL_MS = 15 * 6e4;
 
 // server/school-setup.ts
 var SCHOOL_SETUP_TOKEN_TTL_MS = 24 * 60 * 60 * 1e3;

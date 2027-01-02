@@ -1,19 +1,19 @@
 import { makeRoomPatrolSummary, ROOM_PATROL_SUMMARIES } from "./ai.ts";
-import { getEffectiveRoomOverride, getScheduledRoomOpeningStart, type RoomOverride } from "./room-hours.ts";
+import { getEffectiveRoomOverride, isWithinRoomHours, type RoomOverride } from "./room-hours.ts";
 import { tables } from "./store.ts";
 import {
-  claimSupabaseRoomPatrolSlot,
+  claimSupabaseRoomPatrolInterval,
   getSupabaseRoomPatrolOverrides,
   getSupabaseRoomPatrolPresence,
   getSupabaseTopics,
-  updateSupabaseRoomPatrolSlot,
+  isSupabaseRoomPatrolIntervalDue,
+  updateSupabaseRoomPatrolInterval,
   type RoomPatrolOverrideRow,
   type RoomPatrolPresenceRow
 } from "./supabase.ts";
 
 const PRESENCE_TTL_MS = 15_000;
-const SLOT_GRACE_MS = 5 * 60_000;
-const SLOT_OFFSETS_MINUTES = [5, 20, 35, 50] as const;
+const TOPIC_TTL_MS = 60 * 60_000;
 const PII_PATTERN = /(?:https?:\/\/|www\.|[\w.+-]+@[\w.-]+\.[a-z]{2,}|@|学校|高校|中学|大学|(?:\+?81[-\s]?)?0\d[\d\s()-]{8,}|(?:さん|くん|ちゃん)|<[@#&])/iu;
 
 interface PatrolTable {
@@ -36,11 +36,6 @@ interface PatrolWebhookPayload {
   allowed_mentions: { parse: [] };
 }
 
-interface DueSlot {
-  key: string;
-  offsetMinutes: number;
-}
-
 export interface RoomPatrolDependencies {
   environment: NodeJS.ProcessEnv;
   now: () => Date;
@@ -49,8 +44,9 @@ export interface RoomPatrolDependencies {
   getPresence: (cutoff: string) => Promise<RoomPatrolPresenceRow[]>;
   getOverrides: () => Promise<RoomPatrolOverrideRow[]>;
   getTopics: typeof getSupabaseTopics;
-  claimSlot: typeof claimSupabaseRoomPatrolSlot;
-  updateSlot: typeof updateSupabaseRoomPatrolSlot;
+  intervalDue: typeof isSupabaseRoomPatrolIntervalDue;
+  claimInterval: typeof claimSupabaseRoomPatrolInterval;
+  updateInterval: typeof updateSupabaseRoomPatrolInterval;
   makeSummary: typeof makeRoomPatrolSummary;
   send: (url: string, payload: PatrolWebhookPayload) => Promise<void>;
 }
@@ -63,8 +59,9 @@ const defaultDependencies: RoomPatrolDependencies = {
   getPresence: getSupabaseRoomPatrolPresence,
   getOverrides: getSupabaseRoomPatrolOverrides,
   getTopics: getSupabaseTopics,
-  claimSlot: claimSupabaseRoomPatrolSlot,
-  updateSlot: updateSupabaseRoomPatrolSlot,
+  intervalDue: isSupabaseRoomPatrolIntervalDue,
+  claimInterval: claimSupabaseRoomPatrolInterval,
+  updateInterval: updateSupabaseRoomPatrolInterval,
   makeSummary: makeRoomPatrolSummary,
   send: sendDiscordWebhook
 };
@@ -85,16 +82,6 @@ function safeTopicCategory(value: string | null | undefined): string | null {
   if (/(?:ライブ|本番|発表|ステージ)/iu.test(topic)) return "ライブ・発表の話題";
   if (/(?:質問|相談|教えて)/iu.test(topic)) return "質問・相談";
   return "会話の話題あり";
-}
-
-function getDueSlot(openedAt: Date, now: Date): DueSlot | null {
-  for (const offsetMinutes of SLOT_OFFSETS_MINUTES) {
-    const dueAt = new Date(openedAt.getTime() + offsetMinutes * 60_000);
-    if (now >= dueAt && now.getTime() < dueAt.getTime() + SLOT_GRACE_MS) {
-      return { key: `${openedAt.toISOString()}:${offsetMinutes}`, offsetMinutes };
-    }
-  }
-  return null;
 }
 
 function getRoomPatrolWebhookUrl(value: string | undefined): string | null {
@@ -129,13 +116,12 @@ async function sendDiscordWebhook(url: string, payload: PatrolWebhookPayload): P
 function buildPayload(
   tablesForReport: PatrolTable[],
   activeCount: number,
-  offsetMinutes: number,
   generatedAt: Date,
   summary: string
 ): PatrolWebhookPayload {
   return {
     embeds: [{
-      title: `Matti 部室パトロール · オープン${offsetMinutes}分`,
+      title: "Matti 部室パトロール",
       description: `${activeCount}人がアクティブです。\n${summary}`,
       color: 0x83b8e3,
       fields: tablesForReport.map((table) => ({
@@ -166,81 +152,64 @@ export async function runRoomPatrol(
   if (dependencies.emergencyClosed()) return { sent: 0, skipped: "room_closed" };
 
   const now = dependencies.now();
+  if (!await dependencies.intervalDue(now)) return { sent: 0, skipped: "interval_not_elapsed" };
   const cutoff = new Date(now.getTime() - PRESENCE_TTL_MS).toISOString();
-  const [presence, overrideRows, topicRows] = await Promise.all([
+  const [presence, overrideRows] = await Promise.all([
     dependencies.getPresence(cutoff),
-    dependencies.getOverrides(),
-    dependencies.getTopics()
+    dependencies.getOverrides()
   ]);
   if (presence.length === 0) return { sent: 0, skipped: "no_active_users" };
 
   const overrideMap = mapOverrides(overrideRows);
-  const normalOpening = getScheduledRoomOpeningStart(now, dependencies.alwaysOpen());
-  const byOpening = new Map<number, { activeCount: number; tableCounts: Map<string, number> }>();
+  const fallbackOpen = dependencies.alwaysOpen() || isWithinRoomHours(now);
+  const activeUsers: RoomPatrolPresenceRow[] = [];
   const schools = new Map<string, RoomPatrolPresenceRow[]>();
   for (const row of presence) schools.set(row.school_name, [...(schools.get(row.school_name) || []), row]);
 
   for (const [schoolName, schoolPresence] of schools) {
     const roomOverride = getEffectiveRoomOverride(schoolName, overrideMap, now);
     if (roomOverride?.action === "close") continue;
-    const openedAt = roomOverride
-      ? new Date(roomOverride.startsAt || "")
-      : normalOpening;
-    if (!openedAt || !Number.isFinite(openedAt.getTime())) continue;
-
-    const group = byOpening.get(openedAt.getTime()) || { activeCount: 0, tableCounts: new Map<string, number>() };
-    group.activeCount += schoolPresence.length;
-    for (const row of schoolPresence) {
-      if (row.sitting_table_id) {
-        group.tableCounts.set(row.sitting_table_id, (group.tableCounts.get(row.sitting_table_id) || 0) + 1);
-      }
-    }
-    byOpening.set(openedAt.getTime(), group);
+    if (!roomOverride && !fallbackOpen) continue;
+    activeUsers.push(...schoolPresence);
   }
-  if (byOpening.size === 0) return { sent: 0, skipped: "room_closed" };
+  if (activeUsers.length === 0) return { sent: 0, skipped: "room_closed" };
+  if (!await dependencies.claimInterval(now)) return { sent: 0, skipped: "interval_already_claimed" };
 
-  let sent = 0;
-  for (const [openingTimestamp, group] of byOpening) {
-    const opening = new Date(openingTimestamp);
-    const dueSlot = getDueSlot(opening, now);
-    if (!dueSlot || !await dependencies.claimSlot(dueSlot.key)) continue;
-
+  try {
+    const topicRows = await dependencies.getTopics();
+    const reportTables = tables.map((table) => ({
+      id: table.id,
+      name: table.name,
+      seatCount: activeUsers.filter((row) => row.sitting_table_id === table.id).length,
+      topic: safeTopicCategory(
+        topicRows.find((row) => row.id === table.id
+          && row.topic_updated_at
+          && Date.parse(row.topic_updated_at) > now.getTime() - TOPIC_TTL_MS
+          && Date.parse(row.topic_updated_at) <= now.getTime())?.current_topic
+      )
+    }));
+    const safeTables = reportTables.map(({ name, seatCount, topic }) => ({ name, seatCount, topic }));
+    let summary = "着席状況と登録済みの話題を確認しました。";
     try {
-      const reportTables = tables.map((table) => ({
-        id: table.id,
-        name: table.name,
-        seatCount: group.tableCounts.get(table.id) || 0,
-        topic: safeTopicCategory(
-          topicRows.find((row) => row.id === table.id
-            && row.topic_updated_at
-            && Date.parse(row.topic_updated_at) >= openingTimestamp
-            && Date.parse(row.topic_updated_at) <= now.getTime())?.current_topic
-        )
-      }));
-      const safeTables = reportTables.map(({ name, seatCount, topic }) => ({ name, seatCount, topic }));
-      let summary = "着席状況と登録済みの話題を確認しました。";
-      try {
-        const aiSummary = await dependencies.makeSummary(safeTables, group.activeCount);
-        const safeSummary = safeText(aiSummary, 80);
-        if (safeSummary && ROOM_PATROL_SUMMARIES.some((candidate) => candidate === safeSummary)) summary = safeSummary;
-        else console.warn("Room patrol AI summary was unavailable or failed safety validation.");
-      } catch (error) {
-        console.error("Room patrol AI summary failed", error);
-        summary = "AI要約は利用できません。集計済みの着席状況を報告します。";
-      }
-
-      await dependencies.send(webhookUrl, buildPayload(reportTables, group.activeCount, dueSlot.offsetMinutes, now, summary));
+      const aiSummary = await dependencies.makeSummary(safeTables, activeUsers.length);
+      const safeSummary = safeText(aiSummary, 80);
+      if (safeSummary && ROOM_PATROL_SUMMARIES.some((candidate) => candidate === safeSummary)) summary = safeSummary;
+      else console.warn("Room patrol AI summary was unavailable or failed safety validation.");
     } catch (error) {
-      try {
-        await dependencies.updateSlot(dueSlot.key, "failed");
-      } catch (recordError) {
-        console.error("Room patrol slot failure could not be recorded", recordError);
-      }
-      throw error;
+      console.error("Room patrol AI summary failed", error);
+      summary = "AI要約は利用できません。集計済みの着席状況を報告します。";
     }
-    await dependencies.updateSlot(dueSlot.key, "sent");
-    sent++;
+
+    await dependencies.send(webhookUrl, buildPayload(reportTables, activeUsers.length, now, summary));
+  } catch (error) {
+    try {
+      await dependencies.updateInterval("failed");
+    } catch (recordError) {
+      console.error("Room patrol interval failure could not be recorded", recordError);
+    }
+    throw error;
   }
 
-  return { sent, skipped: sent > 0 ? "" : "no_due_slot" };
+  await dependencies.updateInterval("sent");
+  return { sent: 1, skipped: "" };
 }

@@ -12,7 +12,8 @@ import {
   validateSupabaseSession
 } from "./supabase.ts";
 import { makeConversationSummary } from "./ai.ts";
-import { hash, tables } from "./store.ts";
+import { runRoomPatrol } from "./room-patrol.ts";
+import { alwaysOpen, hash, roomShutdown, tables } from "./store.ts";
 import { isMessageSafe, redactSafetyExcerpt } from "./safety.ts";
 import { isRoomOpenFor, isWithinRoomHours } from "./room-hours.ts";
 import { getRoomOverride } from "./supabase.ts";
@@ -40,6 +41,23 @@ interface PresenceRow {
   direction: PlayerAvatar["direction"];
   sitting_table_id: string | null;
   updated_at: string;
+}
+
+let lastRoomPatrolPollCheckAt = 0;
+const ROOM_PATROL_POLL_CHECK_INTERVAL_MS = 60_000;
+
+async function checkRoomPatrolFromPresencePoll(): Promise<void> {
+  const now = Date.now();
+  if (now - lastRoomPatrolPollCheckAt < ROOM_PATROL_POLL_CHECK_INTERVAL_MS) return;
+  lastRoomPatrolPollCheckAt = now;
+  try {
+    await runRoomPatrol({
+      emergencyClosed: () => roomShutdown,
+      alwaysOpen: () => alwaysOpen
+    });
+  } catch (error) {
+    console.error("Presence-triggered room patrol failed", error);
+  }
 }
 
 function parseBody(body: unknown): Record<string, unknown> | null {
@@ -457,6 +475,7 @@ export async function presenceHandler(request: ApiRequest, response: ApiResponse
       updated_at: new Date().toISOString()
     });
     if (error) throw new Error(`Supabase room presence update failed: ${error.message}`);
+    await checkRoomPatrolFromPresencePoll();
     response.status(200).json({ ok: true });
   } catch (error) {
     console.error("Room presence API request failed", error);

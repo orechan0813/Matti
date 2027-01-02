@@ -49,26 +49,6 @@ export async function isRoomOpenFor(
   return override ? override.action === "open" : fallbackOpen();
 }
 
-function tokyoDate(date: Date): Date {
-  return new Date(date.getTime() + 9 * 60 * 60 * 1000);
-}
-
-function tokyoMidnightUtc(date: Date): Date {
-  const tokyo = tokyoDate(date);
-  return new Date(Date.UTC(tokyo.getUTCFullYear(), tokyo.getUTCMonth(), tokyo.getUTCDate()) - 9 * 60 * 60 * 1000);
-}
-
-export function getScheduledRoomOpeningStart(date = new Date(), alwaysOpen = false): Date | null {
-  const tokyo = tokyoDate(date);
-  const midnight = tokyoMidnightUtc(date);
-  if (alwaysOpen) return midnight;
-
-  const weekday = tokyo.getUTCDay();
-  const opening = new Date(midnight.getTime() + (20 * 60 + 30) * 60 * 1000);
-  const closing = new Date(opening.getTime() + 60 * 60 * 1000);
-  return (weekday === 3 || weekday === 6) && date >= opening && date < closing ? opening : null;
-}
-
 export function createRoomOverrideCache(lookup: RoomOverrideLookup, ttlMs = 1_000): {
   get: RoomOverrideLookup;
   clear: (target?: string) => void;

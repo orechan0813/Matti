@@ -19,10 +19,11 @@ function dependencies(overrides: Partial<RoomPatrolDependencies> = {}): RoomPatr
     getTopics: async () => [
       { id: "table-1", current_topic: "翔太の新曲", topic_updated_at: "2027-01-06T11:31:00.000Z" },
       { id: "table-2", current_topic: "contact@example.com", topic_updated_at: "2027-01-06T11:31:00.000Z" },
-      { id: "table-3", current_topic: "前回営業日の話題", topic_updated_at: "2027-01-06T11:29:00.000Z" }
+      { id: "table-3", current_topic: "前回営業日の話題", topic_updated_at: "2027-01-06T10:00:00.000Z" }
     ],
-    claimSlot: async () => true,
-    updateSlot: async () => {},
+    intervalDue: async () => true,
+    claimInterval: async () => true,
+    updateInterval: async () => {},
     makeSummary: async () => "各テーブルで会話が続いています。",
     send: async () => {},
     ...overrides
@@ -32,12 +33,12 @@ function dependencies(overrides: Partial<RoomPatrolDependencies> = {}): RoomPatr
 test("room patrol sends only aggregate counts and safe topics in a mention-safe embed", async () => {
   let payload: Parameters<RoomPatrolDependencies["send"]>[1] | undefined;
   let aiInput: Parameters<RoomPatrolDependencies["makeSummary"]>[0] | undefined;
-  const claimedSlots: string[] = [];
-  const updatedSlots: Array<[string, "sent" | "failed"]> = [];
+  let claimedAt: Date | undefined;
+  const updatedStatuses: Array<"sent" | "failed"> = [];
 
   const result = await runRoomPatrol(dependencies({
-    claimSlot: async (key) => {
-      claimedSlots.push(key);
+    claimInterval: async (date) => {
+      claimedAt = date;
       return true;
     },
     makeSummary: async (input) => {
@@ -47,14 +48,14 @@ test("room patrol sends only aggregate counts and safe topics in a mention-safe 
     send: async (_url, body) => {
       payload = body;
     },
-    updateSlot: async (key, status) => {
-      updatedSlots.push([key, status]);
+    updateInterval: async (status) => {
+      updatedStatuses.push(status);
     }
   }));
 
   assert.deepEqual(result, { sent: 1, skipped: "" });
-  assert.deepEqual(claimedSlots, ["2027-01-06T11:30:00.000Z:5"]);
-  assert.deepEqual(updatedSlots, [["2027-01-06T11:30:00.000Z:5", "sent"]]);
+  assert.equal(claimedAt?.toISOString(), now.toISOString());
+  assert.deepEqual(updatedStatuses, ["sent"]);
   assert.ok(payload);
   assert.deepEqual(payload.allowed_mentions, { parse: [] });
   assert.match(payload.embeds[0].description, /2人がアクティブ/u);
@@ -82,29 +83,39 @@ test("room patrol never forwards free-form or identifying AI output", async () =
   assert.match(serializedPayload, /着席状況と登録済みの話題を確認しました/u);
 });
 
-test("room patrol skips closed, empty, and already-claimed slots", async () => {
+test("room patrol skips closed, empty, not-due, and already-claimed intervals", async () => {
   let sends = 0;
+  let presenceLoads = 0;
   const closed = await runRoomPatrol(dependencies({
     emergencyClosed: () => true,
     send: async () => { sends++; }
   }));
   const empty = await runRoomPatrol(dependencies({
-    getPresence: async () => [],
+    getPresence: async () => {
+      presenceLoads++;
+      return [];
+    },
+    send: async () => { sends++; }
+  }));
+  const notDue = await runRoomPatrol(dependencies({
+    intervalDue: async () => false,
     send: async () => { sends++; }
   }));
   const claimed = await runRoomPatrol(dependencies({
-    claimSlot: async () => false,
+    claimInterval: async () => false,
     send: async () => { sends++; }
   }));
 
   assert.equal(closed.skipped, "room_closed");
   assert.equal(empty.skipped, "no_active_users");
-  assert.equal(claimed.skipped, "no_due_slot");
+  assert.equal(notDue.skipped, "interval_not_elapsed");
+  assert.equal(claimed.skipped, "interval_already_claimed");
+  assert.equal(presenceLoads, 1);
   assert.equal(sends, 0);
 });
 
-test("temporary openings schedule from their recorded opening time", async () => {
-  let claimedSlot = "";
+test("active presence under a temporary opening is included", async () => {
+  let sentActiveCount = 0;
   const result = await runRoomPatrol(dependencies({
     now: () => new Date("2027-01-06T11:46:00.000Z"),
     getOverrides: async () => [{
@@ -113,12 +124,11 @@ test("temporary openings schedule from their recorded opening time", async () =>
       startsAt: "2027-01-06T11:40:00.000Z",
       expiresAt: "2027-01-06T12:40:00.000Z"
     }],
-    claimSlot: async (key) => {
-      claimedSlot = key;
-      return true;
+    send: async (_url, payload) => {
+      sentActiveCount = Number.parseInt(payload.embeds[0].description, 10);
     }
   }));
 
   assert.equal(result.sent, 1);
-  assert.equal(claimedSlot, "2027-01-06T11:40:00.000Z:5");
+  assert.equal(sentActiveCount, 2);
 });

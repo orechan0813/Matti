@@ -866,21 +866,41 @@ export async function getSupabaseRoomPatrolPresence(cutoff: string): Promise<Roo
   return data || [];
 }
 
-export async function claimSupabaseRoomPatrolSlot(slotKey: string): Promise<boolean> {
-  const { error } = await getSupabaseAdmin().from("matti_room_patrol_slots")
-    .insert({ slot_key: slotKey });
-  if (error?.code === "23505") return false;
-  throwIfError(error, "room patrol slot claim");
-  return true;
+const ROOM_PATROL_INTERVAL_KEY = "poll-interval";
+const ROOM_PATROL_INTERVAL_MS = 15 * 60_000;
+
+export async function isSupabaseRoomPatrolIntervalDue(now: Date): Promise<boolean> {
+  const { data, error } = await getSupabaseAdmin().from("matti_room_patrol_slots")
+    .select("claimed_at")
+    .eq("slot_key", ROOM_PATROL_INTERVAL_KEY)
+    .maybeSingle();
+  throwIfError(error, "room patrol interval load");
+  if (!data) throw new Error("Room patrol interval state is missing; reapply the Supabase migration.");
+  return Date.parse(data.claimed_at) <= now.getTime() - ROOM_PATROL_INTERVAL_MS;
 }
 
-export async function updateSupabaseRoomPatrolSlot(
-  slotKey: string,
+export async function claimSupabaseRoomPatrolInterval(now: Date): Promise<boolean> {
+  const cutoff = new Date(now.getTime() - ROOM_PATROL_INTERVAL_MS).toISOString();
+  const { data, error } = await getSupabaseAdmin().from("matti_room_patrol_slots")
+    .update({
+      status: "claimed",
+      claimed_at: now.toISOString(),
+      sent_at: null
+    })
+    .eq("slot_key", ROOM_PATROL_INTERVAL_KEY)
+    .lte("claimed_at", cutoff)
+    .select("slot_key")
+    .maybeSingle();
+  throwIfError(error, "room patrol interval claim");
+  return Boolean(data);
+}
+
+export async function updateSupabaseRoomPatrolInterval(
   status: "sent" | "failed"
 ): Promise<void> {
   const { error } = await getSupabaseAdmin().from("matti_room_patrol_slots")
     .update({ status, sent_at: status === "sent" ? new Date().toISOString() : null })
-    .eq("slot_key", slotKey);
+    .eq("slot_key", ROOM_PATROL_INTERVAL_KEY);
   throwIfError(error, "room patrol slot update");
 }
 

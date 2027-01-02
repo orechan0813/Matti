@@ -24,6 +24,7 @@ async function findSchoolNameByRegistrationId(registrationId) {
   throwIfError(error, "room override school lookup");
   return data?.school_name || null;
 }
+var ROOM_PATROL_INTERVAL_MS = 15 * 6e4;
 async function upsertRoomOverride(input) {
   const targetKey = input.target === "all" ? "all" : `school:${input.target}`;
   const { error } = await getSupabaseAdmin().from("matti_room_overrides").upsert({

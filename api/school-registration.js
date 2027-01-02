@@ -32,6 +32,7 @@ async function persistSchoolRegistration(application) {
   if (!data) throw new Error("Supabase school registration insert failed: no registration ID was returned.");
   return data.id;
 }
+var ROOM_PATROL_INTERVAL_MS = 15 * 6e4;
 
 // server/school-registration-handler.ts
 function cleanRequired(value, maxLength) {

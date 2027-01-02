@@ -129,6 +129,7 @@ async function getRoomOverride(target) {
   throwIfError(error, "room override lookup");
   return data ? { action: data.action, expiresAt: data.expires_at, startsAt: data.updated_at } : null;
 }
+var ROOM_PATROL_INTERVAL_MS = 15 * 6e4;
 
 // server/room-hours.ts
 function isWithinRoomHours(date = /* @__PURE__ */ new Date()) {
